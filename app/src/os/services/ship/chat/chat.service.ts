@@ -6,9 +6,25 @@ import { InvitePermissionType } from 'renderer/stores/models/chat.model';
 
 import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
-import { Thread } from '../../api/types';
 import { ChatDB, chatDBPreload } from './chat.db';
 import { ChatPathMetadata, ChatPathType, ChatUpdateTypes } from './chat.types';
+import {
+  clubPath,
+  dmPath,
+  dot,
+  essay,
+  fragmentsToStory,
+  newClubId,
+  newWritId,
+  parseReactId,
+  pathRow,
+  peerRow,
+  redotWrit,
+  sig,
+  unifiedToGlyph,
+  Whom,
+  whomOfPath,
+} from './tlon';
 
 export class ChatService extends AbstractService<ChatUpdateTypes> {
   public chatDB?: ChatDB;
@@ -33,139 +49,228 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     this.chatDB?.reset();
   }
 
-  async sendMessage(path: string, fragments: any[]) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'send-message': {
-          path: path,
-          fragments,
-          'expires-in': null,
+  private _conduit() {
+    return APIConnection.getInstance().conduit;
+  }
+
+  private _our(): string {
+    return this.chatDB?._ourShip() ?? preSig(this._conduit().ship);
+  }
+
+  private _whom(path: string): Whom {
+    const whom = whomOfPath(path);
+    if (!whom) throw new Error(`Not a Tlon chat: ${path}`);
+    return whom;
+  }
+
+  /** A %chat writ delta, or a %channels post action, for one message. */
+  private async _pokeMessage(
+    whom: Whom,
+    msgId: string,
+    writDelta: any,
+    postAction: any
+  ) {
+    if (whom.kind === 'dm') {
+      return this._conduit().poke({
+        app: 'chat',
+        mark: 'chat-dm-action-2',
+        json: { ship: whom.ship, diff: { id: redotWrit(msgId), delta: writDelta } },
+      });
+    }
+    if (whom.kind === 'club') {
+      return this._conduit().poke({
+        app: 'chat',
+        mark: 'chat-club-action-2',
+        json: {
+          id: whom.id,
+          diff: {
+            uid: '0v4',
+            delta: { writ: { id: redotWrit(msgId), delta: writDelta } },
+          },
         },
-      },
-    };
-    await APIConnection.getInstance().conduit.poke(payload);
-    return {
-      path,
-      pending: true,
-      content: fragments,
-    };
+      });
+    }
+    return this._pokeChannel(whom.nest, { post: postAction });
+  }
+
+  private _pokeChannel(nest: string, action: any) {
+    return this._conduit().poke({
+      app: 'channels',
+      mark: 'channel-action-2',
+      json: { channel: { nest, action } },
+    });
+  }
+
+  private _pokeClub(id: string, delta: any) {
+    return this._conduit().poke({
+      app: 'chat',
+      mark: 'chat-club-action-2',
+      json: { id, diff: { uid: '0v4', delta } },
+    });
+  }
+
+  /** The Tlon cite for the Realm message a reply quotes. */
+  private _cite(whom: Whom, msgId: string) {
+    if (whom.kind === 'channel') {
+      return { chan: { nest: whom.nest, where: `/msg/${dot(msgId)}` } };
+    }
+    const nest = whom.kind === 'dm' ? `chat/${whom.ship}` : `chat/${whom.id}`;
+    return { chan: { nest, where: `/msg/${redotWrit(msgId)}` } };
+  }
+
+  async sendMessage(path: string, fragments: any[]) {
+    const whom = this._whom(path);
+    const first = fragments[0];
+    if (first?.content?.react !== undefined) {
+      const target = first['reply-to']?.['msg-id'];
+      if (!target) throw new Error('A reaction needs a message');
+      await this._react(whom, target, first.content.react);
+      return { path, pending: true, content: fragments };
+    }
+    const replyId = fragments.find((f) => f?.['reply-to']?.['msg-id'])?.[
+      'reply-to'
+    ]['msg-id'];
+    const story = fragmentsToStory(
+      fragments,
+      replyId ? this._cite(whom, replyId) : undefined
+    );
+    const sent = Date.now();
+    const post = essay(story, this._our(), sent);
+    if (whom.kind === 'dm') {
+      // A DM someone opened with us waits for our yes; sending is one.
+      await this._conduit()
+        .poke({
+          app: 'chat',
+          mark: 'chat-dm-rsvp',
+          json: { ship: whom.ship, ok: true },
+        })
+        .catch(() => undefined);
+    }
+    await this._pokeMessage(
+      whom,
+      newWritId(this._our(), sent),
+      { add: { essay: post, time: null } },
+      { add: post }
+    );
+    return { path, pending: true, content: fragments };
+  }
+
+  private async _react(whom: Whom, msgId: string, unified: string) {
+    const react = unifiedToGlyph(unified);
+    const thread = this.chatDB?.describeMessage(msgId)?.threadParent;
+    if (whom.kind === 'channel') {
+      if (thread) {
+        return this._pokeChannel(whom.nest, {
+          post: {
+            reply: {
+              id: dot(thread),
+              action: { 'add-react': { id: dot(msgId), author: this._our(), react } },
+            },
+          },
+        });
+      }
+      return this._pokeChannel(whom.nest, {
+        post: { 'add-react': { id: dot(msgId), author: this._our(), react } },
+      });
+    }
+    const delta = { 'add-react': { author: this._our(), react } };
+    if (thread) {
+      return this._pokeMessage(
+        whom,
+        thread,
+        { reply: { id: redotWrit(msgId), meta: null, delta } },
+        null
+      );
+    }
+    return this._pokeMessage(whom, msgId, delta, null);
+  }
+
+  private async _unreact(whom: Whom, msgId: string) {
+    if (whom.kind === 'channel') {
+      return this._pokeChannel(whom.nest, {
+        post: { 'del-react': { id: dot(msgId), author: this._our() } },
+      });
+    }
+    return this._pokeMessage(whom, msgId, { 'del-react': this._our() }, null);
   }
 
   async toggleMutedChat(path: string, mute: boolean) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'mute-chat': {
-          path,
-          mute,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-      this.chatDB?.setMuted(path, mute);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to toggle muted chat');
-    }
+    this.chatDB?.setMuted(path, mute);
   }
 
   async setPinnedMessage(path: string, msgId: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'pin-message': {
-          'msg-id': msgId,
-          path: path,
-          pin: true,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to pin chat');
+    const whom = this._whom(path);
+    if (whom.kind === 'channel') {
+      await this._pokeChannel(whom.nest, { order: [dot(msgId)] });
     }
+    this.chatDB?.setPinnedMessageLocally(path, msgId);
   }
 
   async clearPinnedMessage(path: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'clear-pinned-messages': {
-          path: path,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to unpin chat');
+    const whom = this._whom(path);
+    if (whom.kind === 'channel') {
+      await this._pokeChannel(whom.nest, { order: [] });
     }
+    this.chatDB?.setPinnedMessageLocally(path, null);
   }
 
   async editMessage(path: string, msgId: string, fragments: any[]) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'edit-message': {
-          'msg-id': msgId,
-          path,
-          fragments,
+    const whom = this._whom(path);
+    if (whom.kind !== 'channel') {
+      throw new Error('Tlon does not edit direct messages');
+    }
+    const old = this.chatDB?.getChatMessage(msgId);
+    const replyId = old?.replyToMsgId;
+    const story = fragmentsToStory(
+      fragments.map((f) => (f.content ? f : { content: f })),
+      replyId ? this._cite(whom, replyId) : undefined
+    );
+    await this._pokeChannel(whom.nest, {
+      post: {
+        edit: {
+          id: dot(msgId),
+          essay: essay(story, this._our(), old?.createdAt ?? Date.now()),
         },
       },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to edit message');
-    }
+    });
   }
 
   async deleteMessage(path: string, msgId: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'delete-message': {
-          'msg-id': msgId,
-          path,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to delete message');
+    const whom = this._whom(path);
+    const react = parseReactId(msgId);
+    if (react) return this._unreact(whom, react.msgId);
+    const info = this.chatDB?.describeMessage(msgId);
+    if (!info) {
+      // A reaction not yet echoed back: `${emoji}-${~ship}`.
+      const dash = msgId.lastIndexOf('-~');
+      if (dash > 0) {
+        const parent = this.chatDB?.findOurReact(path, msgId.slice(0, dash));
+        if (parent) return this._unreact(whom, parent);
+      }
+      return undefined;
     }
+    if (info.isReact) return this._unreact(whom, info.replyTo['msg-id']);
+    if (info.threadParent) {
+      if (whom.kind === 'channel') {
+        return this._pokeChannel(whom.nest, {
+          post: {
+            reply: { id: dot(info.threadParent), action: { del: dot(msgId) } },
+          },
+        });
+      }
+      return this._pokeMessage(
+        whom,
+        info.threadParent,
+        { reply: { id: redotWrit(msgId), meta: null, delta: { del: null } } },
+        null
+      );
+    }
+    return this._pokeMessage(whom, msgId, { del: null }, { del: dot(msgId) });
   }
 
+  /** Tlon keeps every message; this only forgets them on this computer. */
   async clearChatBacklog(path: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      json: {
-        'delete-backlog': {
-          path,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to delete chat backlog');
-    }
+    this.chatDB?.clearLocalMessages(path);
   }
 
   async createChat(
@@ -173,164 +278,118 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     type: ChatPathType,
     metadata: ChatPathMetadata
   ) {
-    let dmPeer = '';
-    if (type === 'dm') {
-      // store the peer in metadata in the case the peer leaves
-      dmPeer =
-        peers.filter(
-          (p) => p !== preSig(APIConnection.getInstance().conduit?.ship)
-        )[0] || '';
-      metadata.peer = dmPeer;
+    const our = this._our();
+    const others = Array.from(new Set(peers.map(sig))).filter((p) => p !== our);
+    const now = Date.now();
+    if (type === 'dm' || type === 'self' || others.length <= 1) {
+      const ship = others[0] ?? our;
+      const path = dmPath(ship);
+      if (!this.chatDB?.getChat(path)) {
+        this.chatDB?.addLocalPath(
+          pathRow(path, 'dm', { ...metadata, title: ship, peer: ship, creator: our }, now),
+          [
+            peerRow(path, our, 'host', now),
+            ...(ship === our ? [] : [peerRow(path, ship, 'member', now)]),
+          ]
+        );
+      }
+      return { path };
     }
-    const payload: Thread = {
-      threadName: 'chat-venter',
-      inputMark: 'chat-action',
-      outputMark: 'chat-vent',
-      desk: 'realm',
-      body: {
-        'create-chat': {
-          metadata,
-          type,
-          peers,
-          invites: 'anyone',
-          'max-expires-at-duration': null,
-          'peers-get-backlog': true,
-        },
+    if (type === 'space') {
+      throw new Error("A space's chats are its group's chat channels");
+    }
+    const id = newClubId();
+    await this._conduit().poke({
+      app: 'chat',
+      mark: 'chat-club-create',
+      json: { id, hive: others },
+    });
+    await this._pokeClub(id, {
+      meta: {
+        title: metadata.title ?? '',
+        description: metadata.description ?? '',
+        image: metadata.image ?? '',
+        cover: '',
       },
-    };
-    try {
-      return await APIConnection.getInstance().conduit.thread(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to create chat');
-    }
+    }).catch((e) => log.warn('club meta', e));
+    const path = clubPath(id);
+    this.chatDB?.addLocalPath(
+      pathRow(path, 'group', { ...metadata, creator: our }, now),
+      [our, ...others].map((s) => peerRow(path, s, s === our ? 'host' : 'member', now))
+    );
+    return { path };
   }
 
-  // readChat(path: string) {
-  //   if (! APIConnection.getInstance().conduit) throw new Error('No conduit connection');
-  //   //  APIConnection.getInstance().conduit.readChat(path);
-  // }
-
   async togglePinnedChat(path: string, pinned: boolean) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      reaction: '',
-      json: {
-        'pin-chat': {
-          path,
-          pin: pinned,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-      this.chatDB?.setPinned(path, pinned);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to pin chat');
-    }
+    this.chatDB?.setPinned(path, pinned);
   }
 
   async editChatMetadata(
     path: string,
     metadata: ChatPathMetadata,
-    invites: InvitePermissionType,
-    peersGetBacklog: boolean,
-    expiresDuration: number
+    _invites: InvitePermissionType,
+    _peersGetBacklog: boolean,
+    _expiresDuration: number
   ) {
-    console.log('editChatMetadata', path, invites, peersGetBacklog);
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      reaction: '',
-      json: {
-        'edit-chat': {
-          path,
-          metadata,
-          invites,
-          'peers-get-backlog': peersGetBacklog,
-          'max-expires-at-duration': expiresDuration,
+    const whom = this._whom(path);
+    if (whom.kind === 'club') {
+      await this._pokeClub(whom.id, {
+        meta: {
+          title: metadata.title ?? '',
+          description: metadata.description ?? '',
+          image: metadata.image ?? '',
+          cover: '',
         },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to edit chat');
+      });
     }
+    this.chatDB?.updateLocalMetadata(path, metadata);
   }
 
-  async addPeerToChat(path: string, ship: string, host?: string) {
-    const payload: Thread = {
-      threadName: 'chat-venter',
-      inputMark: 'chat-action',
-      outputMark: 'chat-vent',
-      desk: 'realm',
-      body: {
-        'add-ship-to-chat': {
-          ship,
-          path,
-          host,
-        },
-      },
-    };
-    try {
-      return APIConnection.getInstance().conduit.thread(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to create chat');
+  async addPeerToChat(path: string, ship: string, _host?: string) {
+    const whom = this._whom(path);
+    if (whom.kind !== 'club') {
+      throw new Error('Only group chats take new members here');
     }
+    if (sig(ship) === this._our()) {
+      await this._pokeClub(whom.id, { team: { ship: this._our(), ok: true } });
+    } else {
+      await this._pokeClub(whom.id, {
+        hive: { by: this._our(), for: sig(ship), add: true },
+      });
+    }
+    this.chatDB?.addLocalPeer(path, sig(ship));
   }
 
   async removePeerFromChat(path: string, ship: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      reaction: '',
-      json: {
-        'remove-ship-from-chat': {
-          ship,
-          path,
-        },
-      },
-    };
-    try {
-      await APIConnection.getInstance().conduit.poke(payload);
-    } catch (err) {
-      console.error(err);
-      throw new Error('Failed to create chat');
+    const whom = this._whom(path);
+    if (whom.kind !== 'club') {
+      throw new Error('Only group chats remove members here');
     }
+    await this._pokeClub(whom.id, {
+      hive: { by: this._our(), for: sig(ship), add: false },
+    });
+    this.chatDB?.removeLocalPeer(path, sig(ship));
   }
 
-  /**
-   * leaveChat
-   *
-   * @description calls remove-ship-from-chat with our ship
-   * which will remove us from the chat and delete it if we
-   * are the host
-   *
-   * @param path
-   */
   async leaveChat(path: string) {
-    const payload = {
-      app: 'realm-chat',
-      mark: 'chat-action',
-      reaction: '',
-      json: {
-        'remove-ship-from-chat': {
-          ship: `~${APIConnection.getInstance().conduit?.ship}`,
-          path,
-        },
-      },
-    };
+    const whom = this._whom(path);
     try {
-      await APIConnection.getInstance().conduit.poke(payload);
+      if (whom.kind === 'club') {
+        await this._pokeClub(whom.id, { team: { ship: this._our(), ok: false } });
+      } else if (whom.kind === 'dm') {
+        await this._conduit().poke({
+          app: 'chat',
+          mark: 'chat-dm-rsvp',
+          json: { ship: whom.ship, ok: false },
+        });
+      } else {
+        await this._pokeChannel(whom.nest, { leave: null });
+      }
     } catch (err) {
-      console.error(err);
+      log.error('leaveChat', err);
       throw new Error('Failed to leave chat');
     }
+    this.chatDB?.removeLocalPath(path);
   }
 }
 

@@ -388,6 +388,18 @@ ChatIPC.onUpdate(({ type, payload }: ChatUpdateTypes) => {
   if (type === 'path-deleted') {
     shipStore.chatStore.onPathDeleted(payload);
   }
+  // Messages came from the ship in a batch (history, reactions, a pin):
+  // reload the open chat and the inbox rather than add them one by one.
+  if (type === 'path-history' || type === 'path-updated') {
+    const path = type === 'path-updated' ? payload?.path : payload;
+    const selected = shipStore.chatStore.selectedChat;
+    if (selected && (!path || selected.path === path)) {
+      selected.fetchMessages();
+    }
+    if (shipStore.chatStore.subroute === 'inbox') {
+      shipStore.chatStore.refreshInbox();
+    }
+  }
   if (type === 'message-deleted') {
     const selectedChat = shipStore.chatStore.inbox.find(
       (chat) => chat.path === payload.path

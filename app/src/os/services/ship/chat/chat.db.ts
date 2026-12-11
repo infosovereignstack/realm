@@ -7,21 +7,30 @@ import AbstractDataAccess, {
 import { APIConnection } from '../../api';
 import { CHAT_TABLES } from './chat.schema';
 import {
-  AddRow,
-  ChatDbOps,
-  ChatDbReactions,
   ChatUpdateTypes,
-  DeleteLogRow,
-  DelMessagesRow,
-  DelPathsRow,
-  DelPeersRow,
   MessagesRow,
   PathsRow,
   PeersRow,
-  UpdateMessage,
-  // DelPeersRow,
-  UpdateRow,
 } from './chat.types';
+import {
+  authorOf,
+  CHAT_PATH_SQL,
+  channelPath,
+  CiteRef,
+  clubPath,
+  dmPath,
+  localId,
+  messageRows,
+  pathRow,
+  peerRow,
+  reactId,
+  reactRow,
+  sig,
+  storyToFragments,
+  undot,
+  Whom,
+  whomOfPath,
+} from './tlon';
 
 interface ChatRow {
   id: number;
@@ -48,32 +57,45 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     super(params);
     if (params.preload) return;
     this._onError = this._onError.bind(this);
-    this._onDbUpdate = this._onDbUpdate.bind(this);
-    this._handleDBChange = this._handleDBChange.bind(this);
+    this._onChatEvent = this._onChatEvent.bind(this);
+    this._onChannelEvent = this._onChannelEvent.bind(this);
     this.init = this.init.bind(this);
   }
 
+  // The ship we are, with its sig.
+  private our = '';
+  // The scry path version each history kind answered to, once probed.
+  private historyVersion = new Map<string, string>();
+  // nest -> group flag, for every chat channel of our groups.
+  private nestGroup = new Map<string, string>();
+  private listSync: Promise<void> | null = null;
+
   async init() {
-    const paths = await this._fetchPaths();
-    const peers = await this._fetchPeers();
-    const messages = await this._fetchMessages();
-    const deleteLogs = await this._fetchDeleteLogs();
-    this._insertMessages(messages);
-    this._insertPaths(paths);
-    this._insertPeers(peers);
-    // Missed delete events must be applied after inserts
-    this._applyDeleteLogs(deleteLogs).then(() => {
-      // and after applying successfully, insert them into the db
-      this._insertDeleteLogs(deleteLogs);
-    });
-    APIConnection.getInstance().conduit.watch({
-      app: 'chat-db',
-      path: '/db',
-      onEvent: this._onDbUpdate,
+    const conduit = APIConnection.getInstance().conduit;
+    this.our = preSig(conduit.ship);
+    this._dropOldChats();
+    conduit.watch({
+      app: 'chat',
+      path: '/v4',
+      onEvent: this._onChatEvent,
       onError: this._onError,
     });
-    await this.fetchPathMetadata();
+    conduit.watch({
+      app: 'channels',
+      path: '/v4',
+      onEvent: this._onChannelEvent,
+      onError: this._onError,
+    });
+    conduit.watch({
+      app: 'groups',
+      path: '/v1/groups',
+      onEvent: () => this._syncList(),
+      onError: this._onError,
+    });
+    await this._syncList();
     this.sendUpdate({ type: 'init', payload: this.getChatList() });
+    // Each conversation's newest messages, so the inbox shows them.
+    this._backfillAll();
     return;
   }
 
@@ -97,302 +119,638 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
       dismissed: row.dismissed === 1,
     };
   }
+
+  //
+  // Tlon: the conversations we are in
+  //
+
+  /** Realm's own chat agents kept their rows here; they are gone. */
+  private _dropOldChats() {
+    if (!this.db?.open) return;
+    const keep = CHAT_PATH_SQL('path');
+    this.db.exec(`
+      DELETE FROM ${CHAT_TABLES.MESSAGES} WHERE NOT ${keep};
+      DELETE FROM ${CHAT_TABLES.PATHS} WHERE NOT ${keep};
+      DELETE FROM ${CHAT_TABLES.PEERS} WHERE NOT ${keep};
+      DELETE FROM ${CHAT_TABLES.PATHS_FLAGS} WHERE NOT ${keep};
+      DELETE FROM ${CHAT_TABLES.DELETE_LOGS};
+    `);
+  }
+
+  private async _scry(app: string, path: string): Promise<any> {
+    try {
+      return await APIConnection.getInstance().conduit.scry({ app, path });
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  private _syncList(): Promise<void> {
+    if (!this.listSync) {
+      this.listSync = this._doSyncList().finally(() => {
+        this.listSync = null;
+      });
+    }
+    return this.listSync;
+  }
+
+  private async _doSyncList() {
+    if (!this.db?.open) return;
+    const now = Date.now();
+    const seen = new Set<string>();
+
+    const dms: string[] = (await this._scry('chat', '/dm')) ?? [];
+    const invited: string[] = (await this._scry('chat', '/dm/invited')) ?? [];
+    for (const ship of [...dms, ...invited]) {
+      const path = dmPath(ship);
+      seen.add(path);
+      this._ensureDm(path, sig(ship), now);
+    }
+
+    const clubs: Record<string, any> = (await this._scry('chat', '/clubs')) ?? {};
+    for (const [id, club] of Object.entries(clubs)) {
+      const path = clubPath(id);
+      seen.add(path);
+      this._ensureClub(path, club, now);
+    }
+
+    let groups: Record<string, any> | undefined;
+    for (const p of ['/v3/groups', '/v2/groups', '/groups']) {
+      groups = await this._scry('groups', p);
+      if (groups && typeof groups === 'object') break;
+    }
+    for (const [flag, group] of Object.entries(groups ?? {})) {
+      const host = flag.split('/')[0];
+      const groupTitle = group?.meta?.title || flag;
+      for (const [nest, channel] of Object.entries<any>(group?.channels ?? {})) {
+        if (!nest.startsWith('chat/')) continue;
+        this.nestGroup.set(nest, flag);
+        const path = channelPath(flag, nest);
+        seen.add(path);
+        const title = channel?.meta?.title || nest.split('/')[2];
+        this._upsertPath(
+          pathRow(
+            path,
+            'space',
+            {
+              title: `${groupTitle} · ${title}`,
+              creator: host,
+              space: `/${flag}`,
+              timestamp: '0',
+            },
+            now
+          )
+        );
+        this._insertPeers([
+          peerRow(path, host, 'host', now),
+          ...(host === this.our ? [] : [peerRow(path, this.our, 'member', now)]),
+        ]);
+      }
+    }
+
+    // A pinned post is the first of a channel's order.
+    const channels = await this._scry('channels', '/v5/channels');
+    for (const [nest, channel] of Object.entries<any>(channels ?? {})) {
+      const group = this.nestGroup.get(nest);
+      if (!group || !Array.isArray(channel?.order)) continue;
+      this._setPins(channelPath(group, nest), channel.order.slice(0, 1).map(undot));
+    }
+
+    // Conversations we have left, or groups we are no longer in.
+    if (dms.length || Object.keys(clubs).length || groups) {
+      const rows: any[] = this.db
+        .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS}`)
+        .all();
+      for (const { path } of rows) {
+        if (!seen.has(path) && !path.startsWith('/dm/')) {
+          this._deletePathsRow(path);
+          this.sendUpdate({ type: 'path-deleted', payload: path });
+        }
+      }
+    }
+  }
+
+  private _ensureDm(path: string, ship: string, now: number) {
+    const existing = this.getChat(path);
+    if (existing) return existing;
+    this._upsertPath(
+      pathRow(
+        path,
+        'dm',
+        { title: ship, peer: ship, creator: this.our, timestamp: '0' },
+        now
+      )
+    );
+    this._insertPeers([
+      peerRow(path, this.our, 'host', now),
+      ...(ship === this.our ? [] : [peerRow(path, ship, 'member', now)]),
+    ]);
+    return null;
+  }
+
+  private _ensureClub(path: string, club: any, now: number) {
+    const team: string[] = club?.team ?? [];
+    const title =
+      club?.meta?.title ||
+      team
+        .filter((s) => sig(s) !== this.our)
+        .map(sig)
+        .join(', ') ||
+      'Group chat';
+    this._upsertPath(
+      pathRow(
+        path,
+        'group',
+        {
+          title,
+          description: club?.meta?.description ?? '',
+          image: club?.meta?.image ?? '',
+          creator: this.our,
+          timestamp: '0',
+        },
+        now
+      )
+    );
+    this._insertPeers(
+      Array.from(new Set([this.our, ...team.map(sig)])).map((s) =>
+        peerRow(path, s, s === this.our ? 'host' : 'member', now)
+      )
+    );
+  }
+
+  /** Inserts a path, keeping the pins and age it already had. */
+  private _upsertPath(row: PathsRow) {
+    if (!this.db?.open) return;
+    const old: any = this.db
+      .prepare(`SELECT pins, created_at FROM ${CHAT_TABLES.PATHS} WHERE path = ?`)
+      .get(row.path);
+    if (old) {
+      (row as any).pins = old.pins ? JSON.parse(old.pins) : [];
+      (row as any)['created-at'] = old.created_at;
+    }
+    this._insertPaths([row]);
+    this._ensureFlags(row.path);
+  }
+
+  private _setPins(path: string, pins: string[]) {
+    if (!this.db?.open) return;
+    this.db
+      .prepare(`UPDATE ${CHAT_TABLES.PATHS} SET pins = ? WHERE path = ?`)
+      .run(JSON.stringify(pins), path);
+  }
+
+  setPinnedMessageLocally(path: string, msgId: string | null) {
+    this._setPins(path, msgId ? [msgId] : []);
+    this.sendUpdate({ type: 'path-updated', payload: this.getChat(path) });
+  }
+
+  private _ensureFlags(path: string) {
+    if (!this.db?.open) return;
+    const has = this.db
+      .prepare(`SELECT 1 FROM ${CHAT_TABLES.PATHS_FLAGS} WHERE path = ?`)
+      .get(path);
+    if (!has) {
+      this.db
+        .prepare(
+          `INSERT INTO ${CHAT_TABLES.PATHS_FLAGS} (path, muted, pinned) VALUES (?, 0, 0)`
+        )
+        .run(path);
+    }
+  }
+
+  /** A path for a conversation an event names that we have not listed yet. */
+  private _pathForEvent(whom: Whom): string | null {
+    const now = Date.now();
+    if (whom.kind === 'dm') {
+      const path = dmPath(whom.ship);
+      if (!this.getChat(path)) {
+        this._ensureDm(path, sig(whom.ship), now);
+        this.sendUpdate({ type: 'path-added', payload: this.getChat(path) });
+      }
+      return path;
+    }
+    if (whom.kind === 'club') {
+      const path = clubPath(whom.id);
+      if (!this.getChat(path)) {
+        this._ensureClub(path, { team: [] }, now);
+        this.sendUpdate({ type: 'path-added', payload: this.getChat(path) });
+        this._syncList();
+      }
+      return path;
+    }
+    const group = this.nestGroup.get(whom.nest);
+    if (!group) {
+      this._syncList();
+      return null;
+    }
+    return channelPath(group, whom.nest);
+  }
+
   //
   // Fetches
   //
-  async fetchMessageCountForPath(path: string) {
-    if (!this.db?.open || path.length === 0) return;
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'chat-db',
-      path: `/db/message-count-for-path${path}`,
-    });
 
-    return response;
+  async fetchMessageCountForPath(path: string) {
+    return this.selectMessageCountForPath(path);
   }
 
   async fetchMuted() {
-    if (!this.db?.open) return;
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'realm-chat',
-      path: '/mutes',
-    });
-
-    return response;
-  }
-
-  async fetchPathMetadata() {
-    try {
-      if (!this.db?.open) return;
-      const allPaths = this.db
-        .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS}`)
-        .all();
-
-      const muted = await APIConnection.getInstance().conduit.scry({
-        app: 'realm-chat',
-        path: '/mutes',
-      });
-      const pinned = await APIConnection.getInstance().conduit.scry({
-        app: 'realm-chat',
-        path: '/pins',
-      });
-
-      const truncate = `DELETE FROM ${CHAT_TABLES.PATHS_FLAGS};`;
-      this.db.prepare(truncate).run();
-
-      const insert = this.db.prepare(
-        `REPLACE INTO ${CHAT_TABLES.PATHS_FLAGS} (
-          path,
-          muted,
-          pinned
-        ) VALUES (@path, @muted, @pinned)`
-      );
-      const insertMany = this.db.transaction((rows: { path: string }[]) => {
-        for (const row of rows)
-          insert.run({
-            path: row.path,
-            muted: muted.includes(row.path) ? 1 : 0,
-            pinned: pinned.includes(row.path) ? 1 : 0,
-          });
-      });
-      insertMany(allPaths);
-      return { muted, pinned };
-    } catch (e) {
-      log.error(e);
-      return { muted: [], pinned: [] };
-    }
+    if (!this.db?.open) return [];
+    return this.db
+      .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS_FLAGS} WHERE muted = 1`)
+      .all()
+      .map((r: any) => r.path);
   }
 
   async fetchPinnedChats() {
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'realm-chat',
-      path: '/pins',
-    });
-    return response;
+    if (!this.db?.open) return [];
+    return this.db
+      .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS_FLAGS} WHERE pinned = 1`)
+      .all()
+      .map((r: any) => r.path);
   }
 
+  async fetchPathMetadata() {
+    if (!this.db?.open) return { muted: [], pinned: [] };
+    const allPaths: any[] = this.db
+      .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS}`)
+      .all();
+    allPaths.forEach(({ path }) => this._ensureFlags(path));
+    return {
+      muted: await this.fetchMuted(),
+      pinned: await this.fetchPinnedChats(),
+    };
+  }
+
+  /** The newest messages of a conversation, from the ship. */
   async resyncPathIfNeeded(path: string) {
-    const msgCount: number = await this.fetchMessageCountForPath(path);
-    const localMsgCount: number = this.selectMessageCountForPath(path);
-    if (msgCount > localMsgCount) {
-      console.log('count mismatch, we need to resync', path);
-      let messages;
-      try {
-        const response = await APIConnection.getInstance().conduit.scry({
-          app: 'chat-db',
-          path: `/db/messages/start-ms/0/path${path}`, // from the beginning `0`
-        });
-
-        messages = response.tables.messages.filter((msg: any) => {
-          return msg.path === path;
-        });
-      } catch (e) {
-        messages = [];
-      }
-      this._insertMessages(messages);
+    const added = await this._fetchHistory(path, 100);
+    if (added > 0) {
+      this.sendUpdate({ type: 'path-history', payload: path });
     }
   }
 
-  private async _fetchMessages() {
-    const lastTimestamp = this.getLastTimestamp(CHAT_TABLES.MESSAGES);
-    try {
-      const response = await APIConnection.getInstance().conduit.scry({
-        app: 'chat-db',
-        path: `/db/messages/start-ms/${lastTimestamp}`,
+  private async _backfillAll() {
+    if (!this.db?.open) return;
+    const paths: string[] = this.db
+      .prepare(`SELECT path FROM ${CHAT_TABLES.PATHS}`)
+      .all()
+      .map((r: any) => r.path);
+    let next = 0;
+    const worker = async () => {
+      while (next < paths.length) {
+        const path = paths[next++];
+        try {
+          await this._fetchHistory(path, 25);
+        } catch (e) {
+          log.warn('chat backfill', path, e);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    this.sendUpdate({ type: 'path-history', payload: null });
+  }
+
+  /** Scries a conversation's newest [count] posts. Returns how many were new. */
+  private async _fetchHistory(path: string, count: number): Promise<number> {
+    const whom = whomOfPath(path);
+    if (!whom) return 0;
+    const isChannel = whom.kind === 'channel';
+    const app = isChannel ? 'channels' : 'chat';
+    const key = isChannel ? 'posts' : 'writs';
+    const tail = (v: string) => {
+      if (whom.kind === 'dm') return `/${v}/dm/${whom.ship}/writs/newest/${count}/heavy`;
+      if (whom.kind === 'club') return `/${v}/club/${whom.id}/writs/newest/${count}/heavy`;
+      return `/${v}/${whom.nest}/posts/newest/${count}/post`;
+    };
+    const known = this.historyVersion.get(key);
+    const versions = known
+      ? [known]
+      : isChannel
+      ? ['v4', 'v3', 'v2', 'v1', 'v5']
+      : ['v4', 'v3', 'v2', 'v1'];
+    for (const v of versions) {
+      const body = await this._scry(app, tail(v));
+      const posts = body?.[key];
+      if (!posts || typeof posts !== 'object') continue;
+      this.historyVersion.set(key, v);
+      let added = 0;
+      for (const post of Object.values<any>(posts)) {
+        if (post) added += this._ingestPost(path, whom, post).added;
+      }
+      return added;
+    }
+    return 0;
+  }
+
+  //
+  // Tlon: posts as rows
+  //
+
+  private _hasMessage(msgId: string) {
+    if (!this.db?.open) return false;
+    return !!this.db
+      .prepare(`SELECT 1 FROM ${CHAT_TABLES.MESSAGES} WHERE msg_id = ? LIMIT 1`)
+      .get(msgId);
+  }
+
+  /** The local id of a cited post, if we hold it. */
+  private _citedId(path: string, cite: CiteRef | null) {
+    if (!cite || !this.db?.open) return null;
+    const row: any = this.db
+      .prepare(
+        `SELECT msg_id FROM ${CHAT_TABLES.MESSAGES}
+         WHERE (msg_id = ? OR msg_id LIKE ?) AND content_type != 'react' LIMIT 1`
+      )
+      .get(cite.msgTime, `%/${cite.msgTime}`);
+    if (row) return { path, 'msg-id': row.msg_id as string };
+    return {
+      path,
+      'msg-id': cite.author ? `${cite.author}/${cite.msgTime}` : cite.msgTime,
+    };
+  }
+
+  /** Stores one post or writ, with its reactions and thread replies. */
+  private _ingestPost(
+    path: string,
+    whom: Whom,
+    post: any,
+    edited = false
+  ): { msgId: string | null; added: number } {
+    const seal = post?.seal;
+    const essayJson = post?.essay;
+    if (!seal?.id || !essayJson || post.type === 'tombstone') {
+      return { msgId: null, added: 0 };
+    }
+    const author = authorOf(essayJson.author);
+    const msgId = localId(whom, seal.id, author);
+    const isNew = !this._hasMessage(msgId);
+    const { cite } = storyToFragments(essayJson.content);
+    const rows = messageRows(
+      path,
+      msgId,
+      essayJson,
+      this._citedId(path, cite),
+      edited || !!post.revision && post.revision !== '0'
+    );
+    if (!isNew) this._deleteMessagesRow(msgId);
+    this._insertMessages(rows);
+    this._setReacts(path, msgId, seal.reacts ?? {});
+    let added = isNew ? 1 : 0;
+    for (const reply of Object.values<any>(seal.replies ?? {})) {
+      const rEssay = reply?.['reply-essay'] ?? reply?.memo;
+      if (!reply?.seal?.id || !rEssay) continue;
+      const rid = localId(whom, reply.seal.id, authorOf(rEssay.author));
+      if (!this._hasMessage(rid)) added++;
+      this._insertThreadReply(path, msgId, rid, rEssay);
+    }
+    return { msgId, added };
+  }
+
+  private _insertThreadReply(path: string, parentId: string, rid: string, rEssay: any) {
+    const rows = messageRows(path, rid, rEssay, { path, 'msg-id': parentId });
+    rows.forEach((r: any) => {
+      r.metadata = { ...r.metadata, 'thread-parent': parentId };
+    });
+    this._deleteMessagesRow(rid);
+    this._insertMessages(rows);
+  }
+
+  /** Replaces a message's reactions with [reacts] (author -> emoji). */
+  private _setReacts(path: string, msgId: string, reacts: Record<string, any>) {
+    if (!this.db?.open) return;
+    this.db
+      .prepare(
+        `DELETE FROM ${CHAT_TABLES.MESSAGES} WHERE content_type = 'react' AND json_extract(reply_to, '$."msg-id"') = ?`
+      )
+      .run(msgId);
+    const now = Date.now();
+    const rows = Object.entries(reacts)
+      .filter(([, emoji]) => typeof emoji === 'string')
+      .map(([author, emoji]) => reactRow(path, msgId, author, emoji as string, now));
+    if (rows.length) this._insertMessages(rows);
+  }
+
+  private _emitNew(msgId: string) {
+    const msg = this.getChatMessage(msgId);
+    if (msg) this.sendUpdate({ type: 'message-received', payload: msg });
+  }
+
+  private _removeMessage(path: string, msgId: string) {
+    if (!this._hasMessage(msgId)) return;
+    this._deleteMessagesRow(msgId);
+    this.db
+      ?.prepare(
+        `DELETE FROM ${CHAT_TABLES.MESSAGES} WHERE content_type = 'react' AND json_extract(reply_to, '$."msg-id"') = ?`
+      )
+      .run(msgId);
+    this.sendUpdate({ type: 'message-deleted', payload: { path, 'msg-id': msgId } });
+  }
+
+  private _addReact(path: string, msgId: string, author: string, react: string) {
+    if (!this.db?.open) return;
+    const id = reactId(msgId, author);
+    this._deleteMessagesRow(id);
+    this._insertMessages([reactRow(path, msgId, author, react, Date.now())]);
+    this._emitNew(id);
+  }
+
+  private _delReact(msgId: string, author: string) {
+    this._deleteMessagesRow(reactId(msgId, author));
+    this.sendUpdate({ type: 'path-history', payload: null });
+  }
+
+  //
+  // Tlon: live events
+  //
+
+  /** %chat /v4: {whom, id, response}. */
+  private _onChatEvent(data: any) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const { whom: rawWhom, id, response } = data;
+    if (typeof rawWhom !== 'string' || typeof id !== 'string' || !response) {
+      return;
+    }
+    const whom: Whom = rawWhom.startsWith('0v')
+      ? { kind: 'club', id: rawWhom }
+      : { kind: 'dm', ship: sig(rawWhom) };
+    const path = this._pathForEvent(whom);
+    if (!path) return;
+    const author = id.slice(0, id.indexOf('/'));
+    const msgId = localId(whom, id, author);
+
+    if (response.add?.essay) {
+      const isNew = !this._hasMessage(msgId);
+      this._ingestPost(path, whom, {
+        seal: { id, reacts: {}, replies: {} },
+        essay: response.add.essay,
       });
-      return response.tables.messages;
-    } catch (e) {
-      return [];
+      if (isNew) this._emitNew(msgId);
+    } else if ('del' in response) {
+      this._removeMessage(path, msgId);
+    } else if (response['add-react']) {
+      const ar = response['add-react'];
+      this._addReact(path, msgId, authorOf(ar.author), ar.react);
+    } else if ('del-react' in response) {
+      this._delReact(msgId, authorOf(response['del-react']));
+    } else if (response.reply) {
+      const reply = response.reply;
+      const rid = localId(whom, reply.id, String(reply.id).split('/')[0]);
+      const delta = reply.delta ?? {};
+      if (delta.add?.['reply-essay']) {
+        const isNew = !this._hasMessage(rid);
+        this._insertThreadReply(path, msgId, rid, delta.add['reply-essay']);
+        if (isNew) this._emitNew(rid);
+      } else if ('del' in delta) {
+        this._removeMessage(path, rid);
+      }
     }
   }
 
-  private async _fetchPaths() {
-    const lastTimestamp = this.getLastTimestamp(CHAT_TABLES.PATHS);
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'chat-db',
-      path: `/db/paths/start-ms/${lastTimestamp}`,
-    });
-    if (!response) return [];
-    return response.tables.paths;
-  }
-
-  private async _fetchPeers() {
-    const lastTimestamp = this.getLastTimestamp(CHAT_TABLES.PEERS);
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'chat-db',
-      path: `/db/peers/start-ms/${lastTimestamp}`,
-    });
-    if (!response) return [];
-    return response.tables.peers;
-  }
-
-  private async _fetchDeleteLogs() {
-    const lastTimestamp = this.getLastTimestamp(CHAT_TABLES.DELETE_LOGS);
-    // we have to add two because the delete log is inclusive
-    const response = await APIConnection.getInstance().conduit.scry({
-      app: 'chat-db',
-      path: `/delete-log/start-ms/${lastTimestamp + 2}`,
-    });
-    if (!response) return [];
-
-    return response;
-  }
-
-  private _onDbUpdate(data: ChatDbReactions, _id?: number) {
-    if ('tables' in data) {
-      this._insertMessages(data.tables.messages);
-      this._insertPaths(data.tables.paths);
-      this._insertPeers(data.tables.peers);
-    } else if (Array.isArray(data)) {
-      if (
-        data.length > 1 &&
-        data[0].type === 'add-row' &&
-        data[0].table === 'messages'
-      ) {
-        const messages = data.map(
-          (row) => (row as AddRow).row as MessagesRow
-        ) as MessagesRow[];
-        this._insertMessages(messages);
-        const msg = this.getChatMessage(messages[0]['msg-id']);
-        this.sendUpdate({ type: 'message-received', payload: msg });
-        this.resyncPathIfNeeded(messages[0]['path']);
-      } else {
-        data.forEach(this._handleDBChange);
-      }
-    } else {
-      console.log(data);
+  /** %channels /v4: {nest, response}. */
+  private _onChannelEvent(data: any) {
+    const nest: string | undefined = data?.nest;
+    const response = data?.response;
+    if (!nest?.startsWith('chat/') || !response) return;
+    const group = this.nestGroup.get(nest);
+    if (!group) {
+      this._syncList();
+      return;
     }
-  }
+    const whom: Whom = { kind: 'channel', nest, group };
+    const path = channelPath(group, nest);
 
-  private _handleDBChange(dbChange: ChatDbOps) {
-    if (dbChange.type === 'add-row') {
-      const addRow = dbChange as AddRow;
-      switch (addRow.table) {
-        case 'messages': {
-          // console.log('add-row to messages', addRow.row);
-          const message = addRow.row as MessagesRow;
-          this._insertMessages([message]);
-          const msg = this.getChatMessage(message['msg-id']);
-          this.sendUpdate({ type: 'message-received', payload: msg });
-          this.resyncPathIfNeeded(message['path']);
-          break;
-        }
-        case 'paths': {
-          // console.log('add-row to paths', addRow.row);
-          const path = addRow.row as PathsRow;
-          this._insertPaths([path]);
-          const chat = this.getChat(path.path);
-          this.sendUpdate({ type: 'path-added', payload: chat });
+    if (Array.isArray(response.order)) {
+      this.setPinnedMessageLocally(path, response.order[0] ? undot(response.order[0]) : null);
+      return;
+    }
+    const wrap = response.post;
+    if (!wrap?.id) return;
+    const msgId = undot(String(wrap.id));
+    const rPost = wrap['r-post'] ?? {};
 
-          break;
-        }
-        case 'peers': {
-          // console.log('add-row to peers', addRow.row);
-          const peers = addRow.row as PeersRow;
-          this._insertPeers([peers]);
-          this.sendUpdate({ type: 'peer-added', payload: peers });
-          break;
-        }
+    if ('set' in rPost) {
+      const set = rPost.set;
+      if (!set || set.type === 'tombstone') {
+        this._removeMessage(path, msgId);
+        return;
       }
-    }
-    if (dbChange.type === 'update') {
-      const update = dbChange as UpdateRow;
-      switch (update.table) {
-        case 'messages': {
-          const message = update as UpdateMessage;
-          // console.log('update messages', message.message);
-          const msgId = message.message[0]['msg-id'];
-          this._deleteMessagesRow(msgId);
-          this._insertMessages(message.message);
-          const msg = this.getChatMessage(msgId);
-          this.sendUpdate({ type: 'message-edited', payload: msg });
-          break;
+      const isNew = !this._hasMessage(msgId);
+      this._ingestPost(path, whom, set);
+      if (isNew) this._emitNew(msgId);
+      else {
+        const msg = this.getChatMessage(msgId);
+        if (msg) this.sendUpdate({ type: 'message-edited', payload: msg });
+      }
+    } else if (rPost.essay) {
+      const existing: any = this.db
+        ?.prepare(`SELECT reply_to FROM ${CHAT_TABLES.MESSAGES} WHERE msg_id = ? LIMIT 1`)
+        .get(msgId);
+      const replyTo = existing?.reply_to ? JSON.parse(existing.reply_to) : null;
+      this._deleteMessagesRow(msgId);
+      this._insertMessages(messageRows(path, msgId, rPost.essay, replyTo, true));
+      const msg = this.getChatMessage(msgId);
+      if (msg) this.sendUpdate({ type: 'message-edited', payload: msg });
+    } else if (rPost.reacts) {
+      this._setReacts(path, msgId, rPost.reacts);
+      this.sendUpdate({ type: 'path-history', payload: path });
+    } else if (rPost.reply) {
+      const reply = rPost.reply;
+      const rid = undot(String(reply.id));
+      const rReply = reply['r-reply'] ?? {};
+      if ('set' in rReply) {
+        const set = rReply.set;
+        if (!set || set.type === 'tombstone' || !set['reply-essay']) {
+          this._removeMessage(path, rid);
+          return;
         }
-        case 'paths': {
-          // console.log('update paths', update.row);
-          const path = update.row as PathsRow;
-          this._insertPaths([path]);
-          const chat = this.getChat(path.path);
-          this.sendUpdate({ type: 'path-updated', payload: chat });
-          break;
-        }
-        case 'peers': {
-          // console.log('update peers', update.row);
-          const peers = update.row as PeersRow;
-          this._insertPeers([peers]);
-          break;
-        }
+        const isNew = !this._hasMessage(rid);
+        this._insertThreadReply(path, msgId, rid, set['reply-essay']);
+        if (isNew) this._emitNew(rid);
       }
-    }
-    if (
-      dbChange.type === 'del-messages-row' ||
-      dbChange.type === 'del-paths-row' ||
-      dbChange.type === 'del-peers-row'
-    ) {
-      this._handleDeletes(dbChange);
-    }
-  }
-
-  private _handleDeletes(dbChange: DelMessagesRow | DelPathsRow | DelPeersRow) {
-    if (dbChange.type === 'del-messages-row') {
-      // console.log('del-messages-row', dbChange);
-      const delMessagesRow = dbChange as DelMessagesRow;
-      // only delete the message if it has a created-at older than dbChange.timestamp (since if the message was created after the delete, the delete is invalid)
-      const msg = this.getChatMessage(delMessagesRow['msg-id']);
-      if (msg && msg.createdAt < delMessagesRow.timestamp) {
-        this._deleteMessagesRow(delMessagesRow['msg-id']);
-        this.sendUpdate({ type: 'message-deleted', payload: delMessagesRow });
-      }
-      this._insertDeleteLogs([
-        {
-          change: delMessagesRow,
-          timestamp: delMessagesRow.timestamp,
-        },
-      ]);
-    }
-    if (dbChange.type === 'del-paths-row') {
-      // console.log('del-paths-row', dbChange);
-      const delPathsRow = dbChange as DelPathsRow;
-      // only delete the path if our peer-row for it has a created-at older than dbChange.timestamp
-      // (since if we were added to the path after the delete, the delete is invalid)
-      // this can happen when someone is kicked and then re-added to a chat
-      // @ts-ignore
-      const peerrow = this.getChatPeer(
-        delPathsRow.path,
-        preSig(APIConnection.getInstance().conduit.ship)
-      );
-      if (peerrow && peerrow.created_at < delPathsRow.timestamp) {
-        this._deletePathsRow(delPathsRow.path);
-        this.sendUpdate({ type: 'path-deleted', payload: delPathsRow.path });
-      }
-      this._insertDeleteLogs([
-        {
-          change: delPathsRow,
-          timestamp: delPathsRow.timestamp,
-        },
-      ]);
-    }
-    if (dbChange.type === 'del-peers-row') {
-      // console.log('del-peers-row', dbChange);
-      const delPeersRow = dbChange as DelPeersRow;
-      // only delete the path if it has a created-at older than dbChange.timestamp (since if the path was created after the delete, the delete is invalid)
-      // this can happen when someone is kicked and then re-added to a chat
-      const peerrow = this.getChatPeer(delPeersRow.path, delPeersRow.ship);
-      if (peerrow && peerrow.created_at < delPeersRow.timestamp) {
-        this._deletePeersRow(delPeersRow.path, delPeersRow.ship);
-        this.sendUpdate({ type: 'peer-deleted', payload: delPeersRow });
-      }
-      this._insertDeleteLogs([
-        {
-          change: delPeersRow,
-          timestamp: delPeersRow.timestamp,
-        },
-      ]);
     }
   }
 
   private _onError(err: any) {
-    console.log('err!', err);
+    log.warn('chat subscription error', err);
   }
+
+  /** What deleting a message, or a reaction, has to ask the ship. */
+  describeMessage(msgId: string) {
+    if (!this.db?.open) return null;
+    const row: any = this.db
+      .prepare(
+        `SELECT path, content_type, content_data, sender, reply_to, metadata FROM ${CHAT_TABLES.MESSAGES} WHERE msg_id = ? LIMIT 1`
+      )
+      .get(msgId);
+    if (!row) return null;
+    const metadata = row.metadata ? JSON.parse(row.metadata) : {};
+    return {
+      path: row.path as string,
+      isReact: row.content_type === 'react',
+      emoji: row.content_data as string,
+      sender: row.sender as string,
+      replyTo: row.reply_to ? JSON.parse(row.reply_to) : null,
+      threadParent: (metadata?.['thread-parent'] as string) ?? null,
+    };
+  }
+
+  /** Our reaction [emoji] in [path], for a reaction not yet echoed back. */
+  findOurReact(path: string, emoji: string) {
+    if (!this.db?.open) return null;
+    const row: any = this.db
+      .prepare(
+        `SELECT json_extract(reply_to, '$."msg-id"') parent FROM ${CHAT_TABLES.MESSAGES}
+         WHERE path = ? AND content_type = 'react' AND sender = ? AND content_data = ?
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(path, this.our, emoji);
+    return row?.parent ?? null;
+  }
+
+  addLocalPath(row: PathsRow, peers: PeersRow[]) {
+    this._upsertPath(row);
+    this._insertPeers(peers);
+    const chat = this.getChat(row.path);
+    this.sendUpdate({ type: 'path-added', payload: chat });
+    return chat;
+  }
+
+  updateLocalMetadata(path: string, metadata: any) {
+    if (!this.db?.open) return;
+    this.db
+      .prepare(`UPDATE ${CHAT_TABLES.PATHS} SET metadata = ? WHERE path = ?`)
+      .run(JSON.stringify(metadata), path);
+    this.sendUpdate({ type: 'path-updated', payload: this.getChat(path) });
+  }
+
+  removeLocalPath(path: string) {
+    this._deletePathsRow(path);
+    this.sendUpdate({ type: 'path-deleted', payload: path });
+  }
+
+  clearLocalMessages(path: string) {
+    this.db
+      ?.prepare(`DELETE FROM ${CHAT_TABLES.MESSAGES} WHERE path = ?`)
+      .run(path);
+    this.sendUpdate({ type: 'path-history', payload: path });
+  }
+
+  removeLocalPeer(path: string, ship: string) {
+    this._deletePeersRow(path, ship);
+    this.sendUpdate({ type: 'peer-deleted', payload: { row: path, ship } });
+  }
+
+  addLocalPeer(path: string, ship: string) {
+    const row = peerRow(path, ship, 'member', Date.now());
+    this._insertPeers([row]);
+    this.sendUpdate({ type: 'peer-added', payload: row });
+  }
+
+  _ourShip(): string {
+    return this.our || preSig(APIConnection.getInstance().conduit.ship);
+  }
+
   private _parseMetadata = (metadata: string) => {
     const mtd = JSON.parse(metadata);
     return {
@@ -413,7 +771,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             WITH realm_chat as (
                 SELECT *
                 FROM ${CHAT_TABLES.MESSAGES}
-                WHERE (path LIKE '%realm-chat%' OR path LIKE '/spaces/%/chats/%') AND content_type != 'react' AND content_type != 'status'
+                WHERE ${CHAT_PATH_SQL('path')} AND content_type != 'react' AND content_type != 'status'
                 ORDER BY msg_part_id, created_at DESC
             )
             SELECT
@@ -480,7 +838,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
       FROM ${CHAT_TABLES.PATHS} pths
       LEFT JOIN chat_with_messages ON pths.path = chat_with_messages.path
       LEFT JOIN ${CHAT_TABLES.PATHS_FLAGS} pf on pths.path = pf.path
-      WHERE pths.path LIKE '%realm-chat%' OR pths.path LIKE '/spaces/%/chats/%'
+      WHERE ${CHAT_PATH_SQL('pths.path')}
       GROUP BY pths.path
       ORDER BY
           chat_with_messages.created_at DESC,
@@ -553,7 +911,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             WITH realm_chat as (
                 SELECT *
                 FROM ${CHAT_TABLES.MESSAGES}
-                WHERE (path LIKE '%realm-chat%' OR path LIKE '/spaces/%/chats/%') AND content_type != 'react' AND content_type != 'status'
+                WHERE ${CHAT_PATH_SQL('path')} AND content_type != 'react' AND content_type != 'status'
                 ORDER BY msg_part_id, created_at DESC
             )
             SELECT
@@ -1000,30 +1358,6 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
         });
     });
     insertMany(peers);
-  }
-
-  private async _applyDeleteLogs(deleteLogs: DeleteLogRow[]) {
-    deleteLogs.forEach((deleteLog) => {
-      this._handleDeletes(deleteLog.change);
-    });
-  }
-
-  private _insertDeleteLogs(deleteLogs: DeleteLogRow[]) {
-    if (!this.db?.open) return;
-    const insert = this.db.prepare(
-      `REPLACE INTO ${CHAT_TABLES.DELETE_LOGS} (
-          change, 
-          timestamp
-        ) VALUES (@change, @timestamp)`
-    );
-    const insertMany = this.db.transaction((deleteLogs: any) => {
-      for (const deleteLog of deleteLogs)
-        insert.run({
-          change: JSON.stringify(deleteLog.change),
-          timestamp: deleteLog.timestamp,
-        });
-    });
-    insertMany(deleteLogs);
   }
 
   private _deletePathsRow(path: string) {
