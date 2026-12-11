@@ -2,7 +2,7 @@ import log from 'electron-log';
 
 import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
-import { fetchSfuStatus, SfuStatus } from './trunk.bridge';
+import type { SfuStatus } from './trunk.bridge';
 import {
   TrunkHostedRoom,
   TrunkIceServer,
@@ -139,6 +139,11 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
 
   /** A ticket's call server: its websocket endpoint and group name. */
   public async getSfuStatus(location: string): Promise<SfuStatus> {
+    // Required here, not at the top: this file is also bundled into the
+    // preload, where Electron's protocol module (used by the bridge at
+    // import) doesn't exist.
+    // eslint-disable-next-line global-require
+    const { fetchSfuStatus } = require('./trunk.bridge');
     return fetchSfuStatus(location);
   }
 
