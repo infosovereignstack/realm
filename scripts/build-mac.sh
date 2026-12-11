@@ -34,6 +34,10 @@ export SENTRYCLI_SKIP_DOWNLOAD=1
 echo "==> Installing dependencies (no install scripts)"
 yarn install --ignore-scripts --network-timeout 600000
 
+echo "==> Linking the monorepo's internal packages"
+# Each workspace's postinstall normally does this; scripts were skipped above.
+npx preconstruct dev
+
 echo "==> Fetching the Electron binary"
 node node_modules/electron/install.js
 
