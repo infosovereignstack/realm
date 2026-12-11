@@ -26,7 +26,7 @@ export const AccountPassportSection = ({ account }: Props) => {
   const onUploadFile = async (file: File) => {
     const result = await ShipIPC.uploadFile({
       source: 'file',
-      content: file.path,
+      content: window.electron.app.getPathForFile(file),
       contentType: file.type,
     });
     if (!result) return null;

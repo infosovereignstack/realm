@@ -334,7 +334,16 @@ export class PeerClass extends EventsEmitter {
 
   @action
   onData(data: string) {
-    const dataPacket: DataPacket = unserialize(data);
+    // a peer is another ship's client: ignore anything malformed
+    let dataPacket: DataPacket;
+    try {
+      dataPacket = unserialize(data);
+    } catch (e) {
+      return;
+    }
+    if (!dataPacket || typeof dataPacket !== 'object' || !dataPacket.value) {
+      return;
+    }
     const payload = dataPacket.value;
     if (dataPacket.kind === DataPacketMuteStatus) {
       if (payload.data) {

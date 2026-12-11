@@ -40,8 +40,8 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
     // this will catch a redirect when the window is first being launched
     app.on(
       'web-contents-created',
-      async (_: Event, webContents: WebContents) => {
-        webContents.on('will-redirect', (e: Event, url: string) => {
+      async (_e, webContents: WebContents) => {
+        webContents.on('will-redirect', (e, url: string) => {
           e.preventDefault();
           this.onWillRedirect(url, webContents);
         });
@@ -55,7 +55,7 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
         this.onWebViewAttached(event, webviewWebContents);
       });
       // this will catch redirects that occur in the spawned window content
-      webContents.on('will-redirect', (e: Event, url: string) => {
+      webContents.on('will-redirect', (e, url: string) => {
         e.preventDefault();
         this.onWillRedirect(url, webContents);
       });

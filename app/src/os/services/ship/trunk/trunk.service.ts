@@ -33,7 +33,10 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
     }
   }
 
-  private get conduit() {
+  // A method, not a getter: AbstractService.preload reads every
+  // prototype member, and a getter would run before any ship connects.
+  // The leading underscore keeps it off the IPC surface.
+  private _conduit() {
     return APIConnection.getInstance().conduit;
   }
 
@@ -55,7 +58,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
 
   public async getStatus(): Promise<TrunkStatus> {
     try {
-      const res = await this.conduit.scry({ app: 'trunk', path: '/version' });
+      const res = await this._conduit().scry({ app: 'trunk', path: '/version' });
       const wire = typeof res?.wire === 'number' ? res.wire : null;
       if (wire === null) {
         return { state: 'missing', wire: null, minWire: TRUNK_MIN_WIRE };
@@ -72,7 +75,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
 
   private async _subscribe() {
     if (this.subscriptionId !== null) return;
-    await this.conduit.watch({
+    await this._conduit().watch({
       app: 'trunk',
       path: '/calls',
       onSubscribed: (id: number) => {
@@ -96,7 +99,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
   public reset() {
     if (this.subscriptionId !== null) {
       try {
-        this.conduit.unsubscribe(this.subscriptionId);
+        this._conduit().unsubscribe(this.subscriptionId);
       } catch (e) {
         // the conduit may already be gone at logout
       }
@@ -105,13 +108,13 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
   }
 
   private async _act(json: Record<string, unknown>) {
-    return this.conduit.poke({ app: 'trunk', mark: 'trunk-action', json });
+    return this._conduit().poke({ app: 'trunk', mark: 'trunk-action', json });
   }
 
   /** ICE servers our ship advertises (STUN/TURN), possibly empty. */
   public async getIceServers(): Promise<TrunkIceServer[]> {
     try {
-      const res = await this.conduit.scry({ app: 'trunk', path: '/ice' });
+      const res = await this._conduit().scry({ app: 'trunk', path: '/ice' });
       return Array.isArray(res) ? res : [];
     } catch (e) {
       return [];
@@ -121,7 +124,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
   /** Lines this ship hosts. */
   public async getHostedLines(): Promise<TrunkLine[]> {
     try {
-      const res = await this.conduit.scry({ app: 'trunk', path: '/rooms' });
+      const res = await this._conduit().scry({ app: 'trunk', path: '/rooms' });
       return Array.isArray(res) ? res : [];
     } catch (e) {
       return [];
@@ -131,7 +134,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
   /** Lines this ship holds invitations to. */
   public async getLines(): Promise<TrunkLine[]> {
     try {
-      const res = await this.conduit.scry({ app: 'trunk', path: '/lines' });
+      const res = await this._conduit().scry({ app: 'trunk', path: '/lines' });
       return Array.isArray(res) ? res : [];
     } catch (e) {
       return [];

@@ -15,7 +15,6 @@
 //   ship with the higher @p offers, so exactly one side does.
 //
 // Media never touches a ship. Signalling travels over ames.
-import { patp2bn } from '@urbit/aura';
 import EventsEmitter from 'events';
 import { action, makeObservable, observable, runInAction } from 'mobx';
 import type { SignalData } from 'simple-peer';
@@ -35,6 +34,22 @@ import { shipStore } from 'renderer/stores/ship.store';
 import { LocalPeer } from './LocalPeer';
 import { PeerClass } from './Peer';
 import { DataPacket, DataPacketKind } from './room.types';
+import {
+  callRid,
+  decodeSdp,
+  encodeSignal,
+  isInitiator,
+  lineName,
+  lineRid,
+  parseTitle,
+  ridOfRoomSig,
+  roomSigId,
+  sigId,
+  titleWithPath,
+} from './trunkProtocol';
+
+export { callRid, lineRid };
+export const providerFromRid = (rid: string) => rid.split('/')[0];
 
 type RoomAccess = 'public' | 'private';
 export enum RoomType {
@@ -62,53 +77,10 @@ export type DeviceType = 'audio-input' | 'audio-output' | 'video-input';
 
 const HEARTBEAT_MS = 30_000; // trunk prunes presence after ~90s
 const RING_TIMEOUT_MS = 45_000; // a refused ring is silence, so we time out
-const ROOM_SIG = 'room/';
-const REALM_SIG = 'realm:'; // non-SDP simple-peer signals, Realm<->Realm only
 const CHAT_KIND = 7; // room chat travels on the data channel now
 // Used only when the ship advertises no ICE servers of its own
 // (set them with :trunk &trunk-action [%set-ice ...]).
 const FALLBACK_ICE: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-
-export const providerFromRid = (rid: string) => rid.split('/')[0];
-export const lineRid = (host: string, name: string) => `${host}/${name}`;
-export const callRid = (id: string) => `call/${id}`;
-
-const isInitiator = (from: string, to: string) =>
-  patp2bn(from) > patp2bn(to);
-
-// FNV-1a, hex. Only needs to keep room names apart.
-const hash8 = (s: string) => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, '0');
-};
-
-// A trunk line name is a @tas: lowercase, digits, hyphens, starting
-// with a letter, at most 64 bytes.
-export const lineName = (title: string, path: string, rtype: RoomType) => {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-  const prefix = rtype === RoomType.background ? 'bg' : 'rm';
-  return [prefix, slug, hash8(`${path}|${title}`)].filter(Boolean).join('-');
-};
-
-// The Realm path rides in the line's title so every member can file the
-// room under its space or chat: "Lounge [/~zod/our]".
-const titleWithPath = (title: string, path: string) =>
-  path ? `${title} [${path}]` : title;
-const parseTitle = (raw: string) => {
-  const m = raw.match(/^(.*) \[(\/[^\]]*)\]$/);
-  return m ? { title: m[1], path: m[2] } : { title: raw, path: '' };
-};
-
-const fingerprint = (sdp: string) =>
-  sdp.match(/a=fingerprint:(\S+ \S+)/)?.[1] ?? '';
 
 const newCallId = () =>
   `rlm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -494,41 +466,17 @@ export class RoomsStore extends EventsEmitter {
     const room = this.rooms.get(rid);
     if (!room) return;
     const id =
-      room.kind === 'call' ? room.callId : `${ROOM_SIG}${room.host}/${room.name}`;
-    let sig: TrunkSig;
-    if (signal.type === 'offer' && signal.sdp) {
-      sig = { offer: { id, sdp: signal.sdp, fpr: fingerprint(signal.sdp) } };
-    } else if (signal.type === 'answer' && signal.sdp) {
-      sig = { accept: { id, sdp: signal.sdp, fpr: fingerprint(signal.sdp) } };
-    } else {
-      // renegotiate / transceiverRequest: Realm peers only
-      sig = { offer: { id, sdp: REALM_SIG + JSON.stringify(signal), fpr: '' } };
-    }
-    TrunkIPC.sendSignal(to, sig);
-  }
-
-  decodeSdp(sdp: string, type: 'offer' | 'answer'): SignalData {
-    if (sdp.startsWith(REALM_SIG)) return JSON.parse(sdp.slice(REALM_SIG.length));
-    return { type, sdp } as SignalData;
+      room.kind === 'call' ? room.callId : roomSigId(room.host, room.name);
+    TrunkIPC.sendSignal(to, encodeSignal(id, signal));
   }
 
   // Incoming: `from` is the ames source, never a claim in the payload.
   @action
   onSignal(from: string, sig: TrunkSig) {
     if ('ring' in sig) return this.onRing(from, sig.ring.id);
-    const id =
-      'offer' in sig
-        ? sig.offer.id
-        : 'accept' in sig
-        ? sig.accept.id
-        : 'reject' in sig
-        ? sig.reject.id
-        : sig.hangup.id;
-
-    if (id.startsWith(ROOM_SIG)) {
-      const [host, name] = id.slice(ROOM_SIG.length).split('/');
-      return this.onRoomSignal(lineRid(host, name), from, sig);
-    }
+    const id = sigId(sig);
+    const roomRid = ridOfRoomSig(id);
+    if (roomRid) return this.onRoomSignal(roomRid, from, sig);
     return this.onCallSignal(callRid(id), from, sig);
   }
 
@@ -544,17 +492,17 @@ export class RoomsStore extends EventsEmitter {
         if (peer) this.destroyPeer(rid, from);
         peer = this.createPeer(rid, rtype, from, false);
       }
-      peer?.onReceivedSignal(this.decodeSdp(sig.offer.sdp, 'offer'));
+      peer?.onReceivedSignal(decodeSdp(sig.offer.sdp, 'offer'));
     } else if ('accept' in sig) {
       this.peers.get(from)?.onReceivedSignal(
-        this.decodeSdp(sig.accept.sdp, 'answer')
+        decodeSdp(sig.accept.sdp, 'answer')
       );
     }
   }
 
   @action
   onRing(from: string, id: string) {
-    if (id.startsWith(ROOM_SIG)) return;
+    if (ridOfRoomSig(id)) return;
     const rid = callRid(id);
     if (this.rooms.has(rid)) return;
     const dm = shipStore.chatStore.inbox.find(
@@ -591,7 +539,7 @@ export class RoomsStore extends EventsEmitter {
       const peer = this.peers.get(from);
       if (this.tracking.has(rid) && peer && !peer.peer.destroyed) {
         // renegotiation mid-call (video, screen share)
-        peer.onReceivedSignal(this.decodeSdp(sig.offer.sdp, 'offer'));
+        peer.onReceivedSignal(decodeSdp(sig.offer.sdp, 'offer'));
       } else {
         this.pendingOffers.set(rid, sig.offer.sdp);
       }
@@ -600,7 +548,7 @@ export class RoomsStore extends EventsEmitter {
       this.clearRingTimer(rid);
       room.addPeer(from);
       this.peers.get(from)?.onReceivedSignal(
-        this.decodeSdp(sig.accept.sdp, 'answer')
+        decodeSdp(sig.accept.sdp, 'answer')
       );
     } else if ('reject' in sig || 'hangup' in sig) {
       if (shipStore.settingsStore.systemSoundsEnabled) SoundActions.playHangup();
@@ -774,7 +722,7 @@ export class RoomsStore extends EventsEmitter {
     const peerShip = rtype === RoomType.media ? this.dmPeer(path) : null;
     if (peerShip) return this.startCall(peerShip, path, title);
 
-    const name = lineName(id || title, path, rtype);
+    const name = lineName(id || title, path, rtype === RoomType.background);
     const rid = lineRid(this.ourId, name);
     const room = new RoomModel({
       rid,
@@ -795,6 +743,9 @@ export class RoomsStore extends EventsEmitter {
       this.resolveMembers(path),
       [this.ourId]
     );
+    // Holium's server put a room's creator in it; callers rely on that.
+    // Joining again (StartRoomButton, Notes do) changes nothing.
+    await this.joinRoom(rid, rtype);
     return rid;
   }
 
@@ -904,7 +855,7 @@ export class RoomsStore extends EventsEmitter {
     });
     this.pendingOffers.delete(rid);
     const peer = this.createPeer(rid, RoomType.media, room.peerShip, false);
-    peer?.onReceivedSignal(this.decodeSdp(offer, 'offer'));
+    peer?.onReceivedSignal(decodeSdp(offer, 'offer'));
   }
 
   @action

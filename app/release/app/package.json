@@ -9,13 +9,13 @@
     "url": "https://github.com/holium/realm"
   },
   "scripts": {
-    "electron-rebuild": "node -r ts-node/register ../../.holium/scripts/electron-rebuild.js",
     "link-modules": "node -r ts-node/register ../../.holium/scripts/link-modules.ts",
-    "postinstall": "npm run electron-rebuild && npm run link-modules"
+    "postinstall": "npm run link-modules"
   },
   "dependencies": {
-    "better-sqlite3": "^8.2.0",
-    "better-sqlite3-multiple-ciphers": "^8.2.0"
+    "better-sqlite3": "^13.2.0",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
+    "@ghostery/adblocker-electron": "^2.20.3"
   },
   "license": "MIT"
 }

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import { Position } from '@holium/design-system/util';
 import { MouseState } from '@holium/realm-presence';
@@ -30,6 +30,8 @@ import './helpers/mouseListener';
 import './helpers/keyListener';
 
 const appPreload = {
+  // File.path was removed in Electron 32; this is its replacement.
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
   setPartitionCookie: (partition: string, cookie: any) => {
     ipcRenderer.send('set-partition-cookie', partition, cookie);
   },

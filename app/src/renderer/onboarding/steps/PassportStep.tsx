@@ -66,7 +66,7 @@ export const PassportStep = ({ setStep }: StepProps) => {
   const onUploadFile = async (file: File) => {
     const params: FileUploadParams = {
       source: 'file',
-      content: file.path,
+      content: window.electron.app.getPathForFile(file),
       contentType: file.type,
     };
     const result = await RealmIPC.uploadFile(params);

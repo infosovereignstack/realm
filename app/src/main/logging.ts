@@ -1,6 +1,6 @@
 import { app, session } from 'electron';
 import log from 'electron-log';
-import { ElectronBlocker } from '@cliqz/adblocker-electron';
+import { ElectronBlocker } from '@ghostery/adblocker-electron';
 import fs from 'fs';
 import path from 'path';
 
@@ -12,9 +12,13 @@ log.transports.file.level = 'info';
 log.transports.file.resolvePath = () =>
   path.join(app.getPath('userData'), 'main.log');
 
-ElectronBlocker.fromPrebuiltAdsAndTracking(fetch).then((blocker) => {
-  blocker.enableBlockingInSession(session.fromPartition('browser-webview'));
-});
+// Ad blocking for the built-in browser. Optional: if the lists can't be
+// fetched, the browser simply works without it.
+ElectronBlocker.fromPrebuiltAdsAndTracking(fetch)
+  .then((blocker) => {
+    blocker.enableBlockingInSession(session.fromPartition('browser-webview'));
+  })
+  .catch((e) => log.warn('adblocker unavailable:', e?.message ?? e));
 
 process.on('uncaughtException', (err) => {
   try {
