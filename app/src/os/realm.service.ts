@@ -305,32 +305,21 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
   }
 
   setReleaseChannel(channel: string) {
-    let ship;
-    let desks;
-
-    // INSTALL_MOON is a string of format <moon>:<desk>,<desk>,<desk>,...
-    // example: INSTALL_MOON=~hostyv:realm
-    if (process.env.INSTALL_MOON && process.env.INSTALL_MOON !== 'bypass') {
-      const parts: string[] = process.env.INSTALL_MOON.split(':');
-      ship = parts[0];
-      desks = parts[1].split(',');
-    } else {
-      ship = channel === 'latest' ? '~hostyv' : '~nimwyd-ramwyl-dozzod-hostyv';
-      desks = ['realm'];
-    }
-    for (let i = 0; i < desks.length; i++) {
-      const desk = desks[i];
-      APIConnection.getInstance().conduit.poke({
-        app: 'hood',
-        mark: 'kiln-install',
-        json: {
-          ship: ship,
-          desk: desk,
-          local: desk,
-        },
-        onError: (e: any) => {
-          console.error(e);
-        },
+    // INSTALL_MOON is a string of format <ship>:<desk>,<desk>,...
+    // Without one there is no remote desk source to track, so only
+    // the setting changes.
+    const source = (process.env.INSTALL_MOON || '').trim();
+    if (source && source !== 'bypass') {
+      const [ship, desks] = source.split(':');
+      (desks || 'realm').split(',').forEach((desk) => {
+        APIConnection.getInstance().conduit.poke({
+          app: 'hood',
+          mark: 'kiln-install',
+          json: { ship, desk, local: desk },
+          onError: (e: any) => {
+            console.error(e);
+          },
+        });
       });
     }
     saveReleaseChannelInSettings(channel);

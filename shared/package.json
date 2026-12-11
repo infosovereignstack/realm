@@ -24,6 +24,7 @@
     "react-dom": "^18.2.0"
   },
   "dependencies": {
-    "react-dropzone": "^14.2.3"
+    "react-dropzone": "^14.2.3",
+    "formik": "^2.2.9"
   }
 }

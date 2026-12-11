@@ -17,7 +17,7 @@ export const AddIdentityStep = ({ setStep }: StepProps) => {
   });
 
   const onBack = () => {
-    setStep('/hosting');
+    setStep('/login');
   };
 
   const onNext = async (

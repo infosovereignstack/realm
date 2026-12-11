@@ -1,7 +1,9 @@
 import { parseMediaType } from '../../util/links';
 import { LinkBlockType } from './LinkBlock';
 
-export const OPENGRAPH_API = 'https://api.holium.live/v1/opengraph/opengraph';
+// Holium's preview proxy is gone, and it saw every link a user posted.
+// Empty means links render as plain URLs.
+export const OPENGRAPH_API = '';
 export const RAW_LINK_HEIGHT = '2.5rem';
 export const LINK_PREVIEW_HEIGHT = '15rem';
 
@@ -54,6 +56,11 @@ export const fetchOGData = async (
     const { linkType } = parseMediaType(link);
     if (linkType !== 'link') {
       resolve({ linkType, data: null });
+      return;
+    }
+    if (!OPENGRAPH_API) {
+      resolve({ linkType: 'url', data: null });
+      return;
     }
 
     fetch(`${OPENGRAPH_API}?url=${encodeURIComponent(link)}`, {

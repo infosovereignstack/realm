@@ -99,27 +99,16 @@ const configuration: webpack.Configuration = {
      */
     new webpack.EnvironmentPlugin({
       NODE_ENV: 'production',
-      INSTALL_MOON:
-        process.env.RELEASE_CHANNEL === 'latest' ||
-        process.env.RELEASE_CHANNEL === 'hotfix'
-          ? '~hostyv:realm'
-          : '~nimwyd-ramwyl-dozzod-hostyv:realm',
-      ROOMS_PROVIDER:
-        process.env.RELEASE_CHANNEL === 'latest' ||
-        process.env.RELEASE_CHANNEL === 'hotfix'
-          ? 'litzod-dozzod-hostyv.holium.live'
-          : 'node-test.holium.live',
-      DEBUG_PROD: false,
-      SENTRY_DSN:
-        'https://56fbf5e600db48cf8a785931be1ca5e4@o1327359.ingest.sentry.io/4504310987358208',
-      AMPLITUDE_API_KEY: 'd6d123a2a660806abcc6b1845c475f2f',
-      AMPLITUDE_API_KEY_DEV: '68e00eca14dda372e15a8aadaa0b37ac',
-      API_URL: 'https://backend-server.holium.network',
-      JOIN_API_URL: 'https://join.holium.com',
+      INSTALL_MOON: process.env.INSTALL_MOON || '',
+            DEBUG_PROD: false,
+      SENTRY_DSN: '',
+      AMPLITUDE_API_KEY: '',
+      AMPLITUDE_API_KEY_DEV: '',
+      API_URL: '',
+      JOIN_API_URL: '',
       API_HEADERS_CLIENT_ID: '5',
       API_HEADERS_VERSION: '2',
-      STRIPE_KEY:
-        'pk_live_51LJKtvHhoM3uGGuYMiFoGqOyPNViO8zlUwfHMsgtgPmkcTK3awIzix57nRgcr2lyCFrgJWeBz5HsSVxvIVz3aAA100KbdmBX9K',
+      STRIPE_KEY: '',
       UNSPLASH_KEY: 'QQd_ZQ6ji5LOoryWoYIqdZNYgFVV6axaFyrp_NHZ_ME',
       ...(process.env.BUILD_VERSION
         ? {

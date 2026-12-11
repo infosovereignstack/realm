@@ -10,6 +10,7 @@ import { notesPreload } from 'os/services/ship/notes/notes.service';
 import { settingsPreload } from 'os/services/ship/settings/settings.service';
 import { bazaarPreload } from 'os/services/ship/spaces/bazaar.service';
 import { spacesPreload } from 'os/services/ship/spaces/spaces.service';
+import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 import { trovePreload } from 'os/services/ship/trove/trove.service';
 
 import { realmPreload } from '../os/realm.service';
@@ -244,3 +245,4 @@ contextBridge.exposeInMainWorld('settingsService', settingsPreload);
 contextBridge.exposeInMainWorld('notesService', notesPreload);
 contextBridge.exposeInMainWorld('lexiconService', lexiconPreload);
 contextBridge.exposeInMainWorld('troveService', trovePreload);
+contextBridge.exposeInMainWorld('trunkService', trunkPreload);

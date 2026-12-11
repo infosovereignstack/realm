@@ -387,76 +387,63 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
     return false;
   }
 
-  private async waitForInstallRealmAgent(
-    buildVersion: RealmInstallVersionTest
-  ): Promise<RealmInstallStatus> {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
-    const self = this;
-    return new Promise((resolve) => {
-      const totalWaitTime = 0,
-        maxWaitTime = 600000; // 5 minutes
-      (async function versionCheck(totalWaitTime, maxWaitTime) {
-        const result = await self._testVersion(buildVersion);
-        if (result) {
-          resolve({ success: true });
-          return;
-        }
-        totalWaitTime += 3000;
-        if (totalWaitTime > maxWaitTime) {
-          resolve({ success: false, message: 'timeout' });
-          return;
-        }
-        setTimeout(() => versionCheck(totalWaitTime, maxWaitTime), 3000);
-      })(totalWaitTime, maxWaitTime);
-    });
+  /**
+   * Make sure the %realm desk is running on the ship.
+   *
+   * Holium distributed %realm from its own ships (~hostyv), which are
+   * gone. Now the desk is either already on the user's ship (they put
+   * it there, see desks/README in this repo), or the build names a ship
+   * to install it from with INSTALL_MOON=<ship>:realm.
+   */
+  async installRealmAgent(): Promise<RealmInstallStatus> {
+    if (process.env.INSTALL_MOON === 'bypass') {
+      return { success: true };
+    }
+    try {
+      await this._openConduit();
+      if (await this._realmAgentsRunning()) {
+        log.info('onboarding.service.ts:', '%realm already running');
+        return { success: true };
+      }
+      const source = (process.env.INSTALL_MOON || '').trim();
+      if (!source) {
+        return {
+          success: false,
+          message:
+            'The %realm desk is not on your ship yet. Put it there first (see the README that came with this build), then try again.',
+        };
+      }
+      const [ship, desks] = source.split(':');
+      const desk = (desks || 'realm').split(',')[0];
+      APIConnection.getInstance().conduit.poke({
+        app: 'hood',
+        mark: 'kiln-install',
+        json: { ship, desk, local: desk },
+      });
+      log.info('onboarding.service.ts:', 'kiln-install sent', ship, desk);
+      // clay sends no gift when an install finishes, so poll %spaces
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (await this._realmAgentsRunning()) return { success: true };
+      }
+      return { success: false, message: `Timed out installing %${desk} from ${ship}.` };
+    } catch (e) {
+      log.error(e);
+      return { success: false, message: 'Could not reach your ship.' };
+    }
   }
 
-  async installRealmAgent(): Promise<RealmInstallStatus> {
-    // eslint-disable-next-line no-async-promise-executor
-    return new Promise(async (resolve, reject) => {
-      // if bypass, don't perform install and continue with onboarding. useful in development
-      if (process.env.INSTALL_MOON === 'bypass') {
-        resolve({ success: true });
-        return;
-      }
-      await this._openConduit();
-      try {
-        APIConnection.getInstance().conduit.poke({
-          app: 'hood',
-          mark: 'kiln-install',
-          json: {
-            ship:
-              process.env.RELEASE_CHANNEL === 'latest' ||
-              process.env.RELEASE_CHANNEL === 'hotfix'
-                ? '~hostyv'
-                : '~nimwyd-ramwyl-dozzod-hostyv',
-            desk: 'realm',
-            local: 'realm',
-          },
-        });
-        log.info('onboarding.service.ts:', 'installRealmAgent', 'poke sent');
-
-        // @note: if %realm is already installed and does not need to be updated, there is
-        //   currently no way to get notified by clay (gift) that the kiln-install operation
-        //   has completed. in the meantime, a workaround is to scry the %realm agent, and
-        //   if the current version matches the agent's version, assume the install is finished
-
-        const buildVersion = this._prepareBuildVersionEnv();
-        if (!buildVersion.success) {
-          resolve({ success: false, message: 'BUILD_VERSION env var invalid' });
-          return;
-        }
-        if (process.env.NODE_ENV === 'development') {
-          resolve({ success: true, message: '' });
-          return;
-        }
-        const result = await this.waitForInstallRealmAgent(buildVersion);
-        resolve(result);
-      } catch (e) {
-        log.error(e);
-        reject('error');
-      }
-    });
+  private async _realmAgentsRunning(): Promise<boolean> {
+    try {
+      const res = await APIConnection.getInstance().conduit.scry({
+        app: 'spaces',
+        path: '/all',
+      });
+      return !!res && typeof res === 'object' && 'spaces' in res;
+    } catch (e) {
+      return false;
+    }
   }
 
   public async getCookieAndOpenConduit({

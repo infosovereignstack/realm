@@ -20,6 +20,7 @@ import { Credentials } from './ship.types.ts';
 import BazaarService from './spaces/bazaar.service';
 import SpacesService from './spaces/spaces.service';
 import TroveService from './trove/trove.service';
+import TrunkService from './trunk/trunk.service';
 import WalletService from './wallet/wallet.service';
 
 export type S3CredentialsAndConfig = {
@@ -50,6 +51,7 @@ export class ShipService extends AbstractService<any> {
     lexicon: LexiconService;
     trove: TroveService;
     settings: SettingsService;
+    trunk: TrunkService;
   };
 
   constructor(
@@ -161,6 +163,7 @@ export class ShipService extends AbstractService<any> {
       lexicon: new LexiconService(undefined, this.shipDB.db),
       trove: new TroveService(undefined, this.shipDB.db),
       settings: new SettingsService(this.serviceOptions, this.shipDB.db),
+      trunk: new TrunkService(this.serviceOptions),
     };
   }
 
@@ -169,6 +172,7 @@ export class ShipService extends AbstractService<any> {
     this.initSpaces();
     this.initChat();
     this.initLexicon();
+    this.services?.trunk.init();
   }
 
   private async initSpaces() {
@@ -243,6 +247,7 @@ export class ShipService extends AbstractService<any> {
     this.services?.friends.reset();
     this.services?.spaces.reset();
     this.services?.bazaar.reset();
+    this.services?.trunk.reset();
   }
 
   public async cleanup() {

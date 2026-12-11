@@ -62,16 +62,9 @@ const configuration: webpack.Configuration = {
       NODE_ENV: 'production',
       DEBUG_PROD: false,
       START_MINIMIZED: false,
-      AUTOUPDATE_FEED_URL:
-        process.env.RELEASE_CHANNEL === 'latest' ||
-        process.env.RELEASE_CHANNEL === 'hotfix'
-          ? 'https://download.holium.com'
-          : 'https://ghproxy-staging.holium.xyz',
-      INSTALL_MOON:
-        process.env.RELEASE_CHANNEL === 'latest' ||
-        process.env.RELEASE_CHANNEL === 'hotfix'
-          ? '~hostyv:realm'
-          : '~nimwyd-ramwyl-dozzod-hostyv:realm',
+      // Holium's update feeds are gone; no auto-update in these builds.
+      AUTOUPDATE_FEED_URL: '',
+      INSTALL_MOON: process.env.INSTALL_MOON || '',
       RELEASE_CHANNEL: process.env.RELEASE_CHANNEL || 'latest',
       ...(process.env.BUILD_VERSION
         ? {

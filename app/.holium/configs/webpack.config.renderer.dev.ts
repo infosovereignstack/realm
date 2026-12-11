@@ -143,12 +143,11 @@ const configuration: webpack.Configuration = {
       // patrick. changing the url here based on feedback from Johnathon.
       //  this url should work now, but the old one is being decommissioned in Nov.
       //  so updating to the new one now to get it completed
-      API_URL: 'https://backend-server-test.plymouth.network',
-      JOIN_API_URL: 'http://localhost:3000',
+      API_URL: '',
+      JOIN_API_URL: '',
       API_HEADERS_CLIENT_ID: '5',
       API_HEADERS_VERSION: '2',
-      STRIPE_KEY:
-        'pk_test_51LIclKGa9esKD8bTeH2WlTZ8ZyJiwXfc5M6e1RdV01zH8G5x3kq0EZbN9Zuhtkm6WBXslp6MQlErpP8lkKtwSMqf00NomWTPxM',
+      STRIPE_KEY: '',
       UNSPLASH_KEY: 'DAGYHT-AvppY6LxaQ1qLiuI5gs5Q-tuYrMNICl0wzxI',
       DONT_ENCRYPT_DB: 'false',
     }),

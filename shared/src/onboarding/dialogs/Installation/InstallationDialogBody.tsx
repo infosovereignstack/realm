@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useFormikContext } from 'formik';
 import styled from 'styled-components';
 
@@ -30,6 +31,7 @@ type Props = {
 };
 
 export const InstallationDialogBody = ({ onInstallRealm }: Props) => {
+  const [error, setError] = useState<string | undefined>();
   const {
     values: { installed, installing },
     setFieldValue,
@@ -39,9 +41,11 @@ export const InstallationDialogBody = ({ onInstallRealm }: Props) => {
     if (installing || installed) return;
 
     setFieldValue('installing', true);
+    setError(undefined);
 
     const result: RealmInstallStatus = await onInstallRealm();
     if (result.success) setFieldValue('installed', true);
+    else setError(result.message || 'Installation failed.');
 
     setFieldValue('installing', false);
   };
@@ -76,6 +80,9 @@ export const InstallationDialogBody = ({ onInstallRealm }: Props) => {
           {buttonIcon()}
         </Flex>
       </InstallRealmButton>
+      {error && (
+        <OnboardDialogDescription maxWidth={380}>{error}</OnboardDialogDescription>
+      )}
     </>
   );
 };

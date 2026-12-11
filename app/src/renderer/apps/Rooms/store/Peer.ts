@@ -3,6 +3,17 @@ import { action, makeObservable, observable } from 'mobx';
 import Peer, { Instance as PeerInstance } from 'simple-peer';
 
 import { serialize, unserialize } from './helpers';
+
+/**
+ * Where a peer sends its signals. With trickle off, simple-peer emits one
+ * complete offer or answer (plus renegotiate requests), which RoomsStore
+ * carries over %trunk.
+ */
+export type PeerSignaler = (
+  to: string,
+  rid: string,
+  signal: Peer.SignalData
+) => void;
 import { DataPacket } from './room.types';
 import { OnDataChannel, OnLeftRoom, RoomModel } from './RoomsStore';
 import { IAudioAnalyser, SpeakingDetectionAnalyser } from './SpeakingDetector';
@@ -18,7 +29,9 @@ export class PeerClass extends EventsEmitter {
   @observable ourId: string;
   @observable peerId: string;
   @observable peer: PeerInstance;
-  @observable websocket: WebSocket;
+  signaler: PeerSignaler;
+  iceServers: RTCIceServer[];
+  initiator: boolean;
   @observable hasVideo = false;
   @observable isScreenSharing = false;
   @observable isMuted = false;
@@ -46,19 +59,22 @@ export class PeerClass extends EventsEmitter {
     peerId: string,
     initiator: boolean,
     stream: MediaStream[],
-    websocket: WebSocket,
+    signaler: PeerSignaler,
     listeners: {
       onDataChannel: OnDataChannel;
       onLeftRoom: OnLeftRoom;
-    }
+    },
+    iceServers: RTCIceServer[] = []
   ) {
     super();
-    if (!rid || !ourId || !peerId || !stream || !websocket || !listeners) {
+    if (!rid || !ourId || !peerId || !stream || !signaler || !listeners) {
       throw new Error('Invalid parameters provided for PeerClass');
     }
     makeObservable(this);
     this.rid = rid;
-    this.websocket = websocket;
+    this.signaler = signaler;
+    this.iceServers = iceServers;
+    this.initiator = initiator;
     this.peerId = peerId;
     this.ourStreams = stream;
     this.ourId = ourId;
@@ -126,23 +142,14 @@ export class PeerClass extends EventsEmitter {
   @action
   createPeer(peerId: string, initiator: boolean, streams: MediaStream[]) {
     this.status = 'connecting';
+    // %trunk carries one complete SDP per offer/answer over ames, so
+    // ICE gathering finishes before the signal fires (no trickle).
     const peer = new Peer({
       initiator: initiator,
-      trickle: true,
+      trickle: false,
       channelName: peerId,
       streams,
-      config: {
-        iceServers: [
-          {
-            username: 'realm',
-            credential: 'zQzjNHC34Y8RqdLW',
-            urls: ['turn:coturn.holium.live:3478'],
-          },
-          {
-            urls: ['stun:coturn.holium.live:3478'],
-          },
-        ],
-      },
+      config: { iceServers: this.iceServers },
     });
 
     peer.removeAllListeners();
@@ -306,14 +313,7 @@ export class PeerClass extends EventsEmitter {
   onSignal(signal: any) {
     // console.log('signal: %o, %o', this.peerId, signal);
     try {
-      const msg = {
-        type: 'signal',
-        rid: this.rid,
-        signal,
-        to: this.peerId,
-        from: this.ourId,
-      };
-      this.websocket.send(serialize(msg));
+      this.signaler(this.peerId, this.rid, signal);
     } catch (e) {
       console.error('Error in onSignal', e);
     }
@@ -416,7 +416,7 @@ export class PeerClass extends EventsEmitter {
     this.peer.destroy();
     this.peer = this.createPeer(
       this.peerId,
-      false,
+      this.initiator,
       ourStreams || this.ourStreams
     );
   }
