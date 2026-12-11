@@ -50,7 +50,11 @@ export const AddIdentityStep = ({ setStep }: StepProps) => {
     if (!result) {
       throw new Error('You have no masterAccount');
     }
-    const { id: masterAccountId, passwordHash } = result;
+    // The local account has no password now; prefer the hash the
+    // onboarding step just made over an older master account's.
+    const masterAccountId = result.id;
+    const passwordHash =
+      OnboardingStorage.get().passwordHash ?? result.passwordHash;
 
     OnboardingStorage.set({
       serverId,

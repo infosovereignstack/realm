@@ -64,7 +64,8 @@ const configuration: webpack.Configuration = {
       START_MINIMIZED: false,
       // Holium's update feeds are gone; no auto-update in these builds.
       AUTOUPDATE_FEED_URL: '',
-      INSTALL_MOON: process.env.INSTALL_MOON || '',
+      // The ship that distributes the %realm desk (<ship>:<desk>).
+      INSTALL_MOON: process.env.INSTALL_MOON || '~dister-dozzod-sarhut:realm',
       RELEASE_CHANNEL: process.env.RELEASE_CHANNEL || 'latest',
       ...(process.env.BUILD_VERSION
         ? {

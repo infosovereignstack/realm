@@ -415,11 +415,19 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
       }
       const [ship, desks] = source.split(':');
       const desk = (desks || 'realm').split(',')[0];
-      APIConnection.getInstance().conduit.poke({
-        app: 'hood',
-        mark: 'kiln-install',
-        json: { ship, desk, local: desk },
-      });
+      try {
+        await APIConnection.getInstance().conduit.poke({
+          app: 'hood',
+          mark: 'kiln-install',
+          json: { ship, desk, local: desk },
+        });
+      } catch (e) {
+        log.error('onboarding.service.ts: kiln-install failed', e);
+        return {
+          success: false,
+          message: `Your ship refused to install %${desk} from ${ship}.`,
+        };
+      }
       log.info('onboarding.service.ts:', 'kiln-install sent', ship, desk);
       // clay sends no gift when an install finishes, so poll %spaces
       const deadline = Date.now() + 10 * 60 * 1000;
@@ -427,7 +435,10 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
         await new Promise((r) => setTimeout(r, 3000));
         if (await this._realmAgentsRunning()) return { success: true };
       }
-      return { success: false, message: `Timed out installing %${desk} from ${ship}.` };
+      return {
+        success: false,
+        message: `Timed out installing %${desk} from ${ship}. Make sure ${ship} is running and reachable from your ship, then try again.`,
+      };
     } catch (e) {
       log.error(e);
       return { success: false, message: 'Could not reach your ship.' };

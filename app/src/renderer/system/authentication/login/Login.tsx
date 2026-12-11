@@ -16,7 +16,7 @@ import { Menu, MenuItemProps } from '@holium/design-system/navigation';
 import { OnboardingStorage } from '@holium/shared';
 
 import { useAppState } from 'renderer/stores/app.store';
-import { OnboardingIPC } from 'renderer/stores/ipc';
+import { OnboardingIPC, RealmIPC } from 'renderer/stores/ipc';
 
 import { ShipSelector } from './ShipSelector';
 
@@ -63,6 +63,22 @@ const LoginPresenter = () => {
     //   }
     // });
   }, [selectedAccount, passwordRef.current]);
+
+  // Passwordless accounts unlock straight away.
+  const [checkingPassword, setCheckingPassword] = useState(true);
+  useEffect(() => {
+    if (!selectedAccount) return;
+    let cancelled = false;
+    setCheckingPassword(true);
+    RealmIPC.loginWithoutPassword(selectedAccount.serverId)
+      .then((ok: boolean) => {
+        if (!cancelled && !ok) setCheckingPassword(false);
+      })
+      .catch(() => !cancelled && setCheckingPassword(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAccount?.serverId]);
 
   useEffect(() => {
     loginStatus.reset();
@@ -217,112 +233,120 @@ const LoginPresenter = () => {
                     </Text.Custom>
                   )}
                 </Flex>
-                <Flex
-                  mt={isVertical ? 2 : 0}
-                  gap={12}
-                  flexDirection="column"
-                  alignItems="center"
-                >
-                  <TextInput
-                    id="login"
-                    ref={passwordRef}
-                    autoFocus
-                    autoCorrect="false"
-                    bgOpacity={0.3}
-                    placeholder="Password"
-                    fontSize={16}
-                    height={36}
-                    borderRadius={9}
-                    style={{
-                      width: 270,
-                      backgroundColor: 'rgba(var(--rlm-input-rgba), 0.5)',
-                    }}
-                    inputStyle={{
-                      backgroundColor: 'transparent',
-                    }}
-                    name="password"
-                    type="password"
-                    value={password}
-                    error={loginStatus.error}
-                    onKeyDown={onKeyDown}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                      setPassword(e.target.value);
-                    }}
-                    rightAdornment={
-                      <Flex
-                        gap={4}
-                        mr={1}
-                        justifyContent="center"
-                        alignItems="center"
-                        // onClick={(evt) => evt.stopPropagation()}
-                        // onKeyDown={(evt) => evt.stopPropagation()}
-                      >
-                        <Menu
-                          id={accountMenuId}
-                          orientation="bottom-left"
-                          offset={{ x: 2, y: 2 }}
-                          triggerEl={
-                            <Button.IconButton size={26}>
+                {checkingPassword ? (
+                  <Flex mt={isVertical ? 2 : 0} height={51} alignItems="center">
+                    <Spinner size={1} />
+                  </Flex>
+                ) : (
+                  <Flex
+                    mt={isVertical ? 2 : 0}
+                    gap={12}
+                    flexDirection="column"
+                    alignItems="center"
+                  >
+                    <TextInput
+                      id="login"
+                      ref={passwordRef}
+                      autoFocus
+                      autoCorrect="false"
+                      bgOpacity={0.3}
+                      placeholder="Password (empty if none)"
+                      fontSize={16}
+                      height={36}
+                      borderRadius={9}
+                      style={{
+                        width: 270,
+                        backgroundColor: 'rgba(var(--rlm-input-rgba), 0.5)',
+                      }}
+                      inputStyle={{
+                        backgroundColor: 'transparent',
+                      }}
+                      name="password"
+                      type="password"
+                      value={password}
+                      error={loginStatus.error}
+                      onKeyDown={onKeyDown}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                        setPassword(e.target.value);
+                      }}
+                      rightAdornment={
+                        <Flex
+                          gap={4}
+                          mr={1}
+                          justifyContent="center"
+                          alignItems="center"
+                          // onClick={(evt) => evt.stopPropagation()}
+                          // onKeyDown={(evt) => evt.stopPropagation()}
+                        >
+                          <Menu
+                            id={accountMenuId}
+                            orientation="bottom-left"
+                            offset={{ x: 2, y: 2 }}
+                            triggerEl={
+                              <Button.IconButton size={26}>
+                                <Icon
+                                  name="MoreHorizontal"
+                                  size={22}
+                                  opacity={0.6}
+                                />
+                              </Button.IconButton>
+                            }
+                            options={contextMenuOptions}
+                          />
+                          {loginStatus.state === 'loading' ? (
+                            <Spinner size={0} />
+                          ) : (
+                            <Button.IconButton
+                              ref={submitRef}
+                              isDisabled={false}
+                              onClick={async (evt: any) =>
+                                await clickSubmit(evt)
+                              }
+                            >
                               <Icon
-                                name="MoreHorizontal"
-                                size={22}
+                                name="ArrowRightLine"
+                                size={20}
                                 opacity={0.6}
                               />
                             </Button.IconButton>
-                          }
-                          options={contextMenuOptions}
-                        />
-                        {loginStatus.state === 'loading' ? (
-                          <Spinner size={0} />
-                        ) : (
-                          <Button.IconButton
-                            ref={submitRef}
-                            isDisabled={password.length < 1}
-                            onClick={async (evt: any) => await clickSubmit(evt)}
+                          )}
+                        </Flex>
+                      }
+                    />
+                    <Box height={15}>
+                      {loginStatus.error &&
+                        [
+                          'bad-gateway',
+                          'password',
+                          'missing',
+                          'code',
+                          'unknown',
+                        ].indexOf(loginStatus.error) !== -1 && (
+                          <Text.Hint
+                            style={{
+                              height: 15,
+                              fontSize: 14,
+                              textShadow: '0.6px 0.6px #080000',
+                            }}
+                            color="intent-alert"
                           >
-                            <Icon
-                              name="ArrowRightLine"
-                              size={20}
-                              opacity={0.6}
-                            />
-                          </Button.IconButton>
-                        )}
-                      </Flex>
-                    }
-                  />
-                  <Box height={15}>
-                    {loginStatus.error &&
-                      [
-                        'bad-gateway',
-                        'password',
-                        'missing',
-                        'code',
-                        'unknown',
-                      ].indexOf(loginStatus.error) !== -1 && (
-                        <Text.Hint
-                          style={{
-                            height: 15,
-                            fontSize: 14,
-                            textShadow: '0.6px 0.6px #080000',
-                          }}
-                          color="intent-alert"
-                        >
-                          {/* {hasFailed &&
+                            {/* {hasFailed &&
                             'Connection to your ship has been refused.'} */}
-                          {loginStatus.error === 'missing' &&
-                            'Unable to connect to ship - error code 400.'}
-                          {loginStatus.error === 'bad-gateway' &&
-                            'Ship is unreachable - error code 502.'}
-                          {loginStatus.error === 'password' &&
-                            'Incorrect password.'}
-                          {loginStatus.error === 'missing' &&
-                            'Unable to connect to ship.'}
-                          {loginStatus.error === 'code' &&
-                            'Error saving new ship code'}
-                        </Text.Hint>
-                      )}
-                  </Box>
-                </Flex>
+                            {loginStatus.error === 'missing' &&
+                              'Unable to connect to ship - error code 400.'}
+                            {loginStatus.error === 'bad-gateway' &&
+                              'Ship is unreachable - error code 502.'}
+                            {loginStatus.error === 'password' &&
+                              'Incorrect password.'}
+                            {loginStatus.error === 'missing' &&
+                              'Unable to connect to ship.'}
+                            {loginStatus.error === 'code' &&
+                              'Error saving new ship code'}
+                          </Text.Hint>
+                        )}
+                    </Box>
+                  </Flex>
+                )}
               </Flex>
             </Flex>
           </Flex>

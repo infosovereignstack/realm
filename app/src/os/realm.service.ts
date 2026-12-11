@@ -38,15 +38,12 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
     this.onWillRedirect = this.onWillRedirect.bind(this);
 
     // this will catch a redirect when the window is first being launched
-    app.on(
-      'web-contents-created',
-      async (_e, webContents: WebContents) => {
-        webContents.on('will-redirect', (e, url: string) => {
-          e.preventDefault();
-          this.onWillRedirect(url, webContents);
-        });
-      }
-    );
+    app.on('web-contents-created', async (_e, webContents: WebContents) => {
+      webContents.on('will-redirect', (e, url: string) => {
+        e.preventDefault();
+        this.onWillRedirect(url, webContents);
+      });
+    });
 
     const windows = BrowserWindow.getAllWindows();
     windows.forEach(({ webContents }) => {
@@ -117,6 +114,19 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
    * @param password
    * @returns
    */
+  /**
+   * Accounts made since the account page was removed have no password.
+   * Log those in without asking; return false for any that have one.
+   */
+  async loginWithoutPassword(patp: string): Promise<boolean> {
+    const account = this.services?.auth.getAccount(patp);
+    if (!account?.passwordHash) return false;
+    if (!this.services?.auth._verifyPassword('', account.passwordHash)) {
+      return false;
+    }
+    return this.login(patp, '');
+  }
+
   async login(patp: string, password: string): Promise<boolean> {
     if (!this.services) {
       return false;

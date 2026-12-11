@@ -1,8 +1,7 @@
-import {
-  LoginDialog,
-  OnboardDialogDescription,
-  OnboardingStorage,
-} from '@holium/shared';
+import { useEffect, useRef, useState } from 'react';
+
+import { Flex, Spinner, Text } from '@holium/design-system/general';
+import { OnboardingStorage } from '@holium/shared';
 
 import { OnboardingIPC } from 'renderer/stores/ipc';
 
@@ -16,57 +15,63 @@ const newEncryptionKey = () => {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 };
 
+// Label for the machine's local account. There is no email or password:
+// your ship's URL and +code, added in the next step, are what matter.
+const LOCAL_ACCOUNT_LABEL = 'local';
+
 /**
- * Local account: no Holium login. The email is only a label for this
- * machine's account and the password unlocks Realm's local data. Your
- * ship is added in the next step with its URL and +code.
+ * No account page. This step sets up the local account by itself and
+ * moves straight on to connecting your ship.
  */
 export const LoginStep = ({ forcedNextStep, setStep }: StepProps) => {
-  const prefilledEmail = OnboardingStorage.get().email ?? '';
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
 
-  const onLogin = async (email: string, password: string) => {
-    const passwordHash = await OnboardingIPC.hashPassword(password);
-    if (!passwordHash) return false;
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
 
-    const existing = await OnboardingIPC.getFirstMasterAccount();
-    const encryptionKey =
-      (existing && (await OnboardingIPC.getClientEncryptionKey())) ||
-      newEncryptionKey();
+    (async () => {
+      const passwordHash = await OnboardingIPC.hashPassword('');
+      if (!passwordHash) throw new Error('could not hash');
 
-    const masterAccount =
-      existing ??
-      (await OnboardingIPC.createMasterAccount({
-        email,
+      const existing = await OnboardingIPC.getFirstMasterAccount();
+      const encryptionKey =
+        (existing && (await OnboardingIPC.getClientEncryptionKey())) ||
+        newEncryptionKey();
+
+      const masterAccount =
+        existing ??
+        (await OnboardingIPC.createMasterAccount({
+          email: LOCAL_ACCOUNT_LABEL,
+          passwordHash,
+          encryptionKey,
+          authToken: '',
+        }));
+      if (!masterAccount) throw new Error('no master account');
+
+      OnboardingStorage.remove('lastAccountLogin');
+      OnboardingStorage.set({
+        masterAccountId: masterAccount.id,
+        email: LOCAL_ACCOUNT_LABEL,
+        clientSideEncryptionKey: encryptionKey,
         passwordHash,
-        encryptionKey,
-        authToken: '',
-      }));
-    if (!masterAccount) return false;
+        serverType: 'local',
+      });
+      OnboardingIPC.setClientEncryptionKey(encryptionKey);
 
-    OnboardingStorage.remove('lastAccountLogin');
-    OnboardingStorage.set({
-      masterAccountId: masterAccount.id,
-      email,
-      clientSideEncryptionKey: encryptionKey,
-      passwordHash,
-      serverType: 'local',
+      setStep(forcedNextStep ?? '/add-identity');
+    })().catch((e) => {
+      console.error(e);
+      setError(
+        'Could not set up Realm on this computer. Restart it and try again.'
+      );
     });
-    OnboardingIPC.setClientEncryptionKey(encryptionKey);
-
-    setStep(forcedNextStep ?? '/add-identity');
-    return true;
-  };
+  }, []);
 
   return (
-    <LoginDialog
-      prefilledEmail={prefilledEmail}
-      label={
-        <OnboardDialogDescription>
-          This account lives only on this computer. Next, connect your own
-          ship with its URL and +code.
-        </OnboardDialogDescription>
-      }
-      onLogin={onLogin}
-    />
+    <Flex flexDirection="column" alignItems="center" gap={12}>
+      {error ? <Text.Body>{error}</Text.Body> : <Spinner size={2} />}
+    </Flex>
   );
 };
