@@ -38,6 +38,11 @@ export class Conduit extends EventEmitter {
   private lastAcknowledgedEventId = -1;
   cookie: string | null = null;
   ship: string;
+
+  /** The ship's base URL, as the user entered it. */
+  get shipUrl(): string {
+    return this.url;
+  }
   pokes: Map<number, PokeParams & PokeCallbacks>;
   watches: Map<number, SubscribeParams & SubscribeCallbacks>;
   idleWatches: Map<number, SubscribeParams & SubscribeCallbacks>;

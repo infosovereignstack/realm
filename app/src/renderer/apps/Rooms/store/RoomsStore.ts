@@ -1,5 +1,11 @@
 // Rooms over %trunk (github.com/gwbtc/trunk).
 //
+// Party lines: a line whose host runs a call server is joined the way
+// %trunk means: join-room -> ticket -> the host's Galène, through the
+// protocol.js the user's own ship serves (see GaleneLine.ts). Lines on a
+// host without a call server fall back to the peer-to-peer mesh below,
+// still signalled entirely through %trunk.
+//
 // Holium's signaling server is gone, so rooms now run on the user's own
 // ship. Two shapes share the same RoomModel and UI:
 //
@@ -20,6 +26,8 @@ import { action, makeObservable, observable, runInAction } from 'mobx';
 import type { SignalData } from 'simple-peer';
 
 import type {
+  TrunkHostedRoom,
+  TrunkSfu,
   TrunkEvent,
   TrunkIceServer,
   TrunkLine,
@@ -31,6 +39,7 @@ import { SoundActions } from 'renderer/lib/sound';
 import { RealmIPC, TrunkIPC } from 'renderer/stores/ipc';
 import { shipStore } from 'renderer/stores/ship.store';
 
+import { GaleneLine, GalenePeer } from './GaleneLine';
 import { LocalPeer } from './LocalPeer';
 import { PeerClass } from './Peer';
 import { DataPacket, DataPacketKind } from './room.types';
@@ -46,6 +55,9 @@ import {
   roomSigId,
   sigId,
   titleWithPath,
+  lineOfSpacePath,
+  pathInSpace,
+  spacePathOfLine,
 } from './trunkProtocol';
 
 export { callRid, lineRid };
@@ -72,6 +84,7 @@ type RoomCreateType = {
   name?: string;
   callId?: string;
   peerShip?: string;
+  sfu?: boolean;
 };
 export type DeviceType = 'audio-input' | 'audio-output' | 'video-input';
 
@@ -118,6 +131,10 @@ export class RoomModel {
   @observable callId = '';
   @observable peerShip = '';
   @observable ringing = false;
+  // true when the line runs on its host's call server (Galène)
+  @observable sfu = false;
+  // members the host's %trunk has muted (access-state)
+  @observable muted: string[] = [];
 
   constructor(initialData: RoomCreateType) {
     makeObservable(this);
@@ -143,6 +160,8 @@ export class RoomModel {
     if (data.present) this.present = data.present;
     if (data.capacity) this.capacity = data.capacity;
     if (data.path !== undefined) this.path = data.path;
+    if (data.sfu !== undefined) this.sfu = data.sfu;
+    if (data.muted) this.muted = data.muted;
   }
 
   @action
@@ -210,7 +229,16 @@ export class RoomsStore extends EventsEmitter {
   // tell the UI to ask the user to |install ~ricsul-bilwyt %trunk.
   @observable status = 'disconnected';
   @observable trunkStatus: TrunkStatus | null = null;
-  @observable peers: Map<string, PeerClass> = observable.map();
+  @observable peers: Map<string, PeerClass | GalenePeer> = observable.map();
+  // our ship's own call server (from %trunk's /sfu); null until read
+  @observable ourSfu: TrunkSfu | null = null;
+  // the last thing that went wrong joining a line, for the Rooms UI
+  @observable roomError: string | null = null;
+  // the last listen link %trunk minted for us
+  @observable listenLink: { rid: string; url: string; expires: number } | null =
+    null;
+  // ships an admin muted, per line (talon-adminmute / %trunk access-state)
+  @observable adminMuted: Map<string, string[]> = observable.map();
   @observable speakers: Map<string, ActiveSpeaker> = observable.map();
   @observable pinnedSpeaker: string | null = null;
   @observable rtcConfig: { iceServers: RTCIceServer[] } = {
@@ -223,6 +251,10 @@ export class RoomsStore extends EventsEmitter {
   private pendingOffers: Map<string, string> = new Map();
   private ringTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  // party lines we're on, and the ones waiting for the host's ticket
+  private galene: Map<string, GaleneLine> = new Map();
+  private pendingTickets: Map<string, ReturnType<typeof setTimeout>> =
+    new Map();
 
   constructor(ourId: string, _provider?: string) {
     super();
@@ -235,6 +267,7 @@ export class RoomsStore extends EventsEmitter {
     });
 
     this.ourPeer.on('isMutedChanged', (isMuted) => {
+      this.galene.forEach((line) => line.setMuted(isMuted));
       this.sendDataToRoom({
         kind: DataPacketKind.MUTE_STATUS,
         value: { data: isMuted },
@@ -242,13 +275,14 @@ export class RoomsStore extends EventsEmitter {
     });
 
     this.ourPeer.on('screenSharingStatusChanged', (isScreenSharing) => {
+      this.syncPartyVideo();
       if (isScreenSharing) {
-        this.peers.forEach((peer) => {
+        this.meshPeers().forEach((peer) => {
           this.ourPeer.screenStream &&
             peer.setNewStream(this.ourPeer.screenStream);
         });
       } else {
-        this.peers.forEach((peer) => {
+        this.meshPeers().forEach((peer) => {
           if (
             this.ourPeer.screenStream &&
             peer.peer.streams.includes(this.ourPeer.screenStream)
@@ -301,6 +335,17 @@ export class RoomsStore extends EventsEmitter {
     this.retryPeer = this.retryPeer.bind(this);
   }
 
+  // peers on the peer-to-peer mesh (not party-line participants)
+  meshPeers(): PeerClass[] {
+    return Array.from(this.peers.values()).filter(
+      (p): p is PeerClass => p instanceof PeerClass
+    );
+  }
+
+  get currentLine(): GaleneLine | null {
+    return (this.currentRid && this.galene.get(this.currentRid)) || null;
+  }
+
   get currentRoom() {
     if (!this.currentRid) return null;
     return this.rooms.get(this.currentRid) ?? null;
@@ -336,9 +381,55 @@ export class RoomsStore extends EventsEmitter {
     return Array.from(this.rooms.values()).find((room) => room.path === path);
   }
 
+  /**
+   * Rooms to list in a space. A room belongs to a space when:
+   *  - Realm filed it there (its title carries the space path), or
+   *  - its host bound it to the space's group, or
+   *  - it's the group's own party line (host/name = the group flag),
+   *    the way Talon and other %trunk clients name them.
+   * Party lines that match none of the spaces you're in are listed in
+   * your own space ("/our") so they're never hidden.
+   */
   getSpaceRooms(space: string) {
-    return Array.from(this.rooms.values()).filter((room) =>
-      room.path?.includes(space)
+    const ourSpacePath = shipStore.spacesStore.ourSpace?.path;
+    const isOurSpace = space === '/our' || (!!space && space === ourSpacePath);
+    return Array.from(this.rooms.values()).filter((room) => {
+      if (room.kind !== 'line') return pathInSpace(room.path, space);
+      if (room.path) {
+        if (pathInSpace(room.path, space)) return true;
+        return isOurSpace && !this.spaceExists(room.path);
+      }
+      const groupPath = spacePathOfLine(room.host, room.name);
+      if (groupPath === space) return true;
+      return isOurSpace && !this.spaceExists(groupPath);
+    });
+  }
+
+  private spaceExists(path: string) {
+    if (path === '/our') return true;
+    const segs = path.split('/').filter(Boolean);
+    if (segs.length < 2) return false;
+    return !!shipStore.spacesStore.getSpaceByPath(`/${segs[0]}/${segs[1]}`);
+  }
+
+  /**
+   * Ask a space's group host whether the group has a party line. A
+   * missed invite otherwise hides it; the answer arrives as an "open"
+   * event (or a quiet "denied" when there is none).
+   */
+  discoverSpaceLine(spacePath: string) {
+    if (this.status !== 'connected' || !spacePath || spacePath === '/our') {
+      return;
+    }
+    const line = lineOfSpacePath(spacePath);
+    if (!line || line.host === this.ourId) return;
+    if (this.rooms.has(lineRid(line.host, line.name))) return;
+    TrunkIPC.peekRoom(line.host, line.name).catch(() => {});
+  }
+
+  discoverAllSpaceLines() {
+    shipStore.spacesStore.spacesList.forEach((space: { path: string }) =>
+      this.discoverSpaceLine(space.path)
     );
   }
 
@@ -358,18 +449,31 @@ export class RoomsStore extends EventsEmitter {
     const status: TrunkStatus = await TrunkIPC.getStatus();
     this.applyStatus(status);
     if (status.state !== 'ready') return;
-    const [ice, lines, hosted] = await Promise.all([
+    const [ice, lines, hosted, sfu] = await Promise.all([
       TrunkIPC.getIceServers() as Promise<TrunkIceServer[]>,
       TrunkIPC.getLines() as Promise<TrunkLine[]>,
-      TrunkIPC.getHostedLines() as Promise<TrunkLine[]>,
+      TrunkIPC.getHostedLines() as Promise<TrunkHostedRoom[]>,
+      TrunkIPC.getSfu() as Promise<TrunkSfu | null>,
     ]);
     runInAction(() => {
       this.rtcConfig = { iceServers: this.toRtcIce(ice) };
-      lines.forEach((l) => this.upsertLine(l.host, l.name, l.title));
-      hosted.forEach((l) =>
-        this.upsertLine(l.host ?? this.ourId, l.name, l.title)
+      this.ourSfu = sfu;
+      lines.forEach((l) =>
+        this.upsertLine(l.host, l.name, l.title, '', !!l['sfu-base'])
       );
+      hosted.forEach((l) => {
+        const room = this.upsertLine(
+          l.host ?? this.ourId,
+          l.name,
+          l.title,
+          l.group ? `/${l.group.ship}/${l.group.name}` : '',
+          // '' sfu-base on a hosted room means the ship's own sidecar
+          !!l['sfu-base'] || !!sfu?.configured
+        );
+        if (l.muted) room.update({ muted: l.muted });
+      });
     });
+    this.discoverAllSpaceLines();
   }
 
   @action
@@ -414,7 +518,24 @@ export class RoomsStore extends EventsEmitter {
       this.onSignal(event.recv.from, event.recv.sig);
     } else if ('open' in event) {
       const { from, name, title } = event.open;
-      this.upsertLine(from, name, title);
+      this.upsertLine(from, name, title, '', !!event.open['sfu-base']);
+    } else if ('ticket' in event) {
+      this.onTicket(event.ticket);
+    } else if ('listen-link' in event) {
+      const { name, url, expires } = event['listen-link'];
+      const room = Array.from(this.rooms.values()).find(
+        (r) => r.kind === 'line' && r.name === name
+      );
+      this.listenLink = { rid: room?.rid ?? name, url, expires };
+      navigator.clipboard?.writeText(url).catch(() => {});
+    } else if ('access-state' in event) {
+      const { from, name, muted } = event['access-state'];
+      const rid = lineRid(from, name);
+      this.rooms.get(rid)?.update({ muted });
+      this.adminMuted.set(rid, muted);
+      if (muted.includes(this.ourId) && this.currentRid === rid) {
+        this.ourPeer.mute();
+      }
     } else if ('shut' in event) {
       const rid = lineRid(event.shut.from, event.shut.name);
       if (this.tracking.has(rid)) this.endLocally(rid);
@@ -425,6 +546,10 @@ export class RoomsStore extends EventsEmitter {
     } else if ('denied' in event) {
       console.warn('trunk denied', event.denied);
       const rid = lineRid(event.denied.from, event.denied.name);
+      if (this.pendingTickets.has(rid)) {
+        this.clearPendingTicket(rid);
+        this.roomError = `The host refused: ${event.denied.why}.`;
+      }
       if (this.tracking.has(rid)) this.endLocally(rid);
     } else if ('handled' in event) {
       // another of our devices answered or declined this call
@@ -435,13 +560,23 @@ export class RoomsStore extends EventsEmitter {
   }
 
   @action
-  upsertLine(host: string, name: string, rawTitle: string) {
+  upsertLine(
+    host: string,
+    name: string,
+    rawTitle: string,
+    groupPath = '',
+    sfu?: boolean
+  ) {
     const rid = lineRid(host, name);
-    const { title, path } = parseTitle(rawTitle);
+    const parsed = parseTitle(rawTitle);
+    const title = parsed.title || name;
+    const path = parsed.path || groupPath;
     const rtype = name.startsWith('bg-') ? RoomType.background : RoomType.media;
     const existing = this.rooms.get(rid);
+    // background lines (cursors, presence) always use the mesh
+    const onSfu = rtype === RoomType.background ? false : sfu;
     if (existing) {
-      existing.update({ title, path });
+      existing.update({ title, path, sfu: onSfu });
       return existing;
     }
     const room = new RoomModel({
@@ -454,6 +589,7 @@ export class RoomsStore extends EventsEmitter {
       kind: 'line',
       host,
       name,
+      sfu: !!onSfu,
     });
     this.rooms.set(rid, room);
     return room;
@@ -485,19 +621,26 @@ export class RoomsStore extends EventsEmitter {
     const rtype = this.tracking.get(rid);
     // a client ignores any signal for a room it is not in
     if (!rtype) return;
+    // a party line's media runs through its call server, never the mesh
+    if (this.rooms.get(rid)?.sfu) return;
     if ('hangup' in sig) return this.destroyPeer(rid, from);
     if ('offer' in sig) {
-      let peer = this.peers.get(from);
+      let peer = this.meshPeer(from);
       if (!peer || peer.peer.destroyed) {
         if (peer) this.destroyPeer(rid, from);
         peer = this.createPeer(rid, rtype, from, false);
       }
       peer?.onReceivedSignal(decodeSdp(sig.offer.sdp, 'offer'));
     } else if ('accept' in sig) {
-      this.peers.get(from)?.onReceivedSignal(
+      this.meshPeer(from)?.onReceivedSignal(
         decodeSdp(sig.accept.sdp, 'answer')
       );
     }
+  }
+
+  meshPeer(id: string): PeerClass | undefined {
+    const p = this.peers.get(id);
+    return p instanceof PeerClass ? p : undefined;
   }
 
   @action
@@ -536,7 +679,7 @@ export class RoomsStore extends EventsEmitter {
     const room = this.rooms.get(rid);
     if (!room || room.peerShip !== from) return;
     if ('offer' in sig) {
-      const peer = this.peers.get(from);
+      const peer = this.meshPeer(from);
       if (this.tracking.has(rid) && peer && !peer.peer.destroyed) {
         // renegotiation mid-call (video, screen share)
         peer.onReceivedSignal(decodeSdp(sig.offer.sdp, 'offer'));
@@ -547,11 +690,12 @@ export class RoomsStore extends EventsEmitter {
       room.setRinging(false);
       this.clearRingTimer(rid);
       room.addPeer(from);
-      this.peers.get(from)?.onReceivedSignal(
+      this.meshPeer(from)?.onReceivedSignal(
         decodeSdp(sig.accept.sdp, 'answer')
       );
     } else if ('reject' in sig || 'hangup' in sig) {
-      if (shipStore.settingsStore.systemSoundsEnabled) SoundActions.playHangup();
+      if (shipStore.settingsStore.systemSoundsEnabled)
+        SoundActions.playHangup();
       this.dropCall(rid);
     }
   }
@@ -563,14 +707,17 @@ export class RoomsStore extends EventsEmitter {
     const room = this.rooms.get(rid);
     if (!room) return;
     const before = room.present.slice();
-    room.setPresent(who);
     const rtype = this.tracking.get(rid);
+    // on a party line, the call server's roster is the truth
+    if (rtype && this.galene.has(rid)) return;
+    room.setPresent(who);
     if (!rtype) return;
+    if (room.sfu) return; // waiting for the ticket; no mesh
     // we are in this room: connect to newcomers, drop leavers
     who
       .filter((p) => p !== this.ourId)
       .forEach((p) => {
-        const existing = this.peers.get(p);
+        const existing = this.meshPeer(p);
         if (existing && !existing.peer.destroyed) {
           existing.rooms.set(rid, room);
           return;
@@ -629,7 +776,7 @@ export class RoomsStore extends EventsEmitter {
   @action
   async toggleVideo(enableVideo: boolean) {
     if (!enableVideo) {
-      this.peers.forEach((peer) => {
+      this.meshPeers().forEach((peer) => {
         if (
           this.ourPeer.videoStream &&
           peer.peer.streams.includes(this.ourPeer.videoStream)
@@ -640,8 +787,9 @@ export class RoomsStore extends EventsEmitter {
       this.ourPeer.disableVideo();
     } else {
       const stream = await this.ourPeer.enableVideo();
-      this.peers.forEach((peer) => stream && peer.setNewStream(stream));
+      this.meshPeers().forEach((peer) => stream && peer.setNewStream(stream));
     }
+    this.syncPartyVideo();
     this.sendDataToRoom({
       kind: DataPacketKind.WEBCAM_CHANGED,
       value: { data: enableVideo },
@@ -651,7 +799,7 @@ export class RoomsStore extends EventsEmitter {
   @action
   async toggleScreenShare(enableScreenSharing: boolean) {
     if (!enableScreenSharing) {
-      this.peers.forEach((peer) => {
+      this.meshPeers().forEach((peer) => {
         if (
           this.ourPeer.screenStream &&
           peer.peer.streams.includes(this.ourPeer.screenStream)
@@ -697,7 +845,9 @@ export class RoomsStore extends EventsEmitter {
     if (segs.length >= 2) {
       const spacePath = `/${segs[0]}/${segs[1]}`;
       const space = shipStore.spacesStore.getSpaceByPath(spacePath);
-      space?.members?.all?.forEach((_m: any, patp: string) => members.add(patp));
+      space?.members?.all?.forEach((_m: any, patp: string) =>
+        members.add(patp)
+      );
     }
     return Array.from(members);
   }
@@ -722,7 +872,22 @@ export class RoomsStore extends EventsEmitter {
     const peerShip = rtype === RoomType.media ? this.dmPeer(path) : null;
     if (peerShip) return this.startCall(peerShip, path, title);
 
-    const name = lineName(id || title, path, rtype === RoomType.background);
+    // On a ship with its own call server, a media room is a %trunk party
+    // line. In a space we host, the first one is the group's own line
+    // (named for the group, so %trunk binds its roster at birth and
+    // Talon finds it); others are bound to the space's group.
+    const party = rtype === RoomType.media && !!this.ourSfu?.configured;
+    const spaceLine = this.isChatPath(path) ? null : lineOfSpacePath(path);
+    const groupLine =
+      party &&
+      spaceLine &&
+      spaceLine.host === this.ourId &&
+      `/${spaceLine.host}/${spaceLine.name}` === path &&
+      !this.rooms.has(lineRid(this.ourId, spaceLine.name))
+        ? spaceLine.name
+        : null;
+    const name =
+      groupLine ?? lineName(id || title, path, rtype === RoomType.background);
     const rid = lineRid(this.ourId, name);
     const room = new RoomModel({
       rid,
@@ -735,14 +900,22 @@ export class RoomsStore extends EventsEmitter {
       kind: 'line',
       host: this.ourId,
       name,
+      sfu: party,
     });
     this.rooms.set(rid, room);
     await TrunkIPC.openRoom(
       name,
-      titleWithPath(title, path),
+      // the group's own line needs no path: its name says which group
+      groupLine ? title : titleWithPath(title, path),
       this.resolveMembers(path),
       [this.ourId]
     );
+    if (party && spaceLine && !groupLine) {
+      await TrunkIPC.bindRoom(name, {
+        ship: spaceLine.host,
+        name: spaceLine.name,
+      }).catch(() => {});
+    }
     // Holium's server put a room's creator in it; callers rely on that.
     // Joining again (StartRoomButton, Notes do) changes nothing.
     await this.joinRoom(rid, rtype);
@@ -829,6 +1002,7 @@ export class RoomsStore extends EventsEmitter {
     }
     this.tracking.set(rid, rtype);
     room.addPeer(this.ourId);
+    if (room.sfu) return this.joinParty(rid);
     await TrunkIPC.enterRoom(room.host, room.name);
     await TrunkIPC.whoIsOn(room.host, room.name);
     this.startHeartbeat();
@@ -841,7 +1015,10 @@ export class RoomsStore extends EventsEmitter {
     if (!room) return;
     if (!offer) {
       // the caller's offer is still gathering ICE; try again shortly
-      setTimeout(() => this.rooms.get(rid)?.ringing && this.acceptCall(rid), 500);
+      setTimeout(
+        () => this.rooms.get(rid)?.ringing && this.acceptCall(rid),
+        500
+      );
       return;
     }
     this.clearRingTimer(rid);
@@ -915,6 +1092,9 @@ export class RoomsStore extends EventsEmitter {
   endLocally(rid: string) {
     const rtype = this.tracking.get(rid);
     this.tracking.delete(rid);
+    this.clearPendingTicket(rid);
+    this.galene.get(rid)?.close();
+    this.galene.delete(rid);
     this.hangupAllPeers(rid);
     this.onLeftRoom(rid, this.ourId);
     if (rtype === RoomType.media && this.currentRid === rid) {
@@ -935,6 +1115,9 @@ export class RoomsStore extends EventsEmitter {
 
   @action
   sendChat(_rid: string, message: string) {
+    // a party line's chat is Galène's own, which echoes ours back
+    const line = this.currentLine;
+    if (line) return line.sendChat(message);
     this.chat.push({
       index: this.chat.length,
       author: this.ourId,
@@ -960,7 +1143,7 @@ export class RoomsStore extends EventsEmitter {
       console.error('createPeer: no room with id %o', rid);
       return;
     }
-    let peer = this.peers.get(peerId);
+    let peer = this.meshPeer(peerId);
     if (peer && !peer.peer.destroyed) {
       peer.rooms.set(room.rid, room);
       // joining a media room on a connection made for a background one
@@ -982,7 +1165,8 @@ export class RoomsStore extends EventsEmitter {
       }
       streams.push(this.ourPeer.audioStream);
       if (this.ourPeer.videoStream) streams.push(this.ourPeer.videoStream);
-      else if (this.ourPeer.screenStream) streams.push(this.ourPeer.screenStream);
+      else if (this.ourPeer.screenStream)
+        streams.push(this.ourPeer.screenStream);
     }
     peer = new PeerClass(
       rid,
@@ -1080,11 +1264,182 @@ export class RoomsStore extends EventsEmitter {
   @action
   sendDataToRoom(data: Partial<DataPacket>) {
     const payload = { ...data } as DataPacket;
-    this.peers.forEach((peer) => {
+    this.galene.forEach((line, rid) => {
+      if (!payload.path || payload.path === rid) line.sendData(payload);
+    });
+    this.meshPeers().forEach((peer) => {
       if (!payload.path || peer.rooms.has(payload.path)) {
         peer.sendData(payload);
       }
     });
+  }
+
+  // ------------------ party lines (Galène) ------------------ //
+
+  isChatPath(path: string) {
+    return shipStore.chatStore.inbox.some((c) => c.path === path);
+  }
+
+  /** Ask the host for a ticket; onTicket takes it to the call server. */
+  @action
+  async joinParty(rid: string) {
+    const room = this.rooms.get(rid);
+    if (!room) return;
+    this.roomError = null;
+    this.clearPendingTicket(rid);
+    this.pendingTickets.set(
+      rid,
+      setTimeout(() => {
+        if (!this.pendingTickets.has(rid)) return;
+        this.pendingTickets.delete(rid);
+        runInAction(() => {
+          this.roomError = `${room.host} didn't answer. Is it online?`;
+        });
+        this.leaveRoom(rid);
+      }, 45_000)
+    );
+    await TrunkIPC.joinRoom(room.host, room.name);
+    await TrunkIPC.enterRoom(room.host, room.name);
+    TrunkIPC.getRoomAccess(room.host, room.name).catch(() => {});
+    this.startHeartbeat();
+  }
+
+  clearPendingTicket(rid: string) {
+    const t = this.pendingTickets.get(rid);
+    if (t) clearTimeout(t);
+    this.pendingTickets.delete(rid);
+  }
+
+  /**
+   * A ticket is a fact every device of the ship sees. Only the device
+   * that asked may use it, or a second device drags itself onto the line
+   * (trunk's README, "three things that will bite you").
+   */
+  @action
+  onTicket(t: { from: string; name: string; location: string; token: string }) {
+    const rid = lineRid(t.from, t.name);
+    if (!this.pendingTickets.has(rid)) return;
+    this.clearPendingTicket(rid);
+    const room = this.rooms.get(rid);
+    if (!room || !this.tracking.has(rid)) return;
+    const line = new GaleneLine(
+      rid,
+      this.ourId,
+      { host: t.from, name: t.name, location: t.location, token: t.token },
+      (location) => TrunkIPC.getSfuStatus(location),
+      {
+        onPresent: (ships) => this.onPartyPresent(rid, ships),
+        onPeer: (peer) =>
+          runInAction(() => {
+            this.peers.set(peer.peerId, peer);
+            peer.on('isSpeakingChanged', (speaking: boolean) =>
+              this.updateActiveSpeaker(peer.peerId, speaking)
+            );
+          }),
+        onPeerGone: (ship) =>
+          runInAction(() => {
+            const p = this.peers.get(ship);
+            if (p instanceof GalenePeer) {
+              p.removeAllListeners();
+              this.peers.delete(ship);
+            }
+          }),
+        onChat: (from, text, time) =>
+          runInAction(() =>
+            this.chat.push({
+              index: this.chat.length,
+              author: from,
+              contents: text,
+              timeReceived: time,
+              isRightAligned: from === this.ourId,
+            })
+          ),
+        onData: (from, data) => this.onDataChannel(rid, from, data),
+        onAdminMuted: (ship, muted) => this.onAdminMuted(rid, ship, muted),
+        onEnded: (why) => {
+          runInAction(() => (this.roomError = why));
+          this.leaveRoom(rid);
+        },
+      }
+    );
+    this.galene.set(rid, line);
+    line
+      .connect(this.ourPeer.audioStream ?? null, this.ourPeer.isMuted)
+      .then(() => this.syncPartyVideo())
+      .catch((e: Error) => {
+        runInAction(() => (this.roomError = e.message));
+        this.leaveRoom(rid);
+      });
+  }
+
+  @action
+  onPartyPresent(rid: string, ships: string[]) {
+    const room = this.rooms.get(rid);
+    if (!room) return;
+    const before = room.present.slice();
+    room.setPresent(ships);
+    if (!shipStore.settingsStore.systemSoundsEnabled) return;
+    if (ships.some((p) => p !== this.ourId && !before.includes(p))) {
+      SoundActions.playRoomPeerEnter();
+    }
+    if (before.some((p) => p !== this.ourId && !ships.includes(p))) {
+      SoundActions.playRoomPeerLeave();
+    }
+  }
+
+  @action
+  onAdminMuted(rid: string, ship: string, muted: boolean) {
+    const list = new Set(this.adminMuted.get(rid) ?? []);
+    if (muted) list.add(ship);
+    else list.delete(ship);
+    this.adminMuted.set(rid, Array.from(list));
+    const peer = this.peers.get(ship);
+    if (peer instanceof GalenePeer) peer.setAdminMuted(muted);
+    if (ship === this.ourId && muted) this.ourPeer.mute();
+  }
+
+  /** Camera, else shared screen, else nothing, on the party line. */
+  syncPartyVideo() {
+    const line = this.currentLine;
+    if (!line) return;
+    const track =
+      this.ourPeer.screenStream?.getVideoTracks()[0] ??
+      this.ourPeer.videoStream?.getVideoTracks()[0] ??
+      null;
+    line.setVideoTrack(track).catch(() => {});
+  }
+
+  /**
+   * Mute a member for everyone: %trunk keeps the mute (moderate-member,
+   * which the host enforces), and on the call server an operator takes
+   * their present permission now, as Talon does.
+   */
+  @action
+  moderateMember(rid: string, ship: string, mute: boolean) {
+    const room = this.rooms.get(rid);
+    if (!room || room.kind !== 'line') return;
+    TrunkIPC.moderateMember(room.host, room.name, ship, mute);
+    this.galene.get(rid)?.moderate(ship, mute);
+    this.onAdminMuted(rid, ship, mute);
+  }
+
+  /** A listen-only link (an hour at most); lands in listenLink. */
+  shareListenLink(rid: string, ttl = 3600) {
+    const room = this.rooms.get(rid);
+    if (!room || room.kind !== 'line') return;
+    if (room.host === this.ourId) TrunkIPC.setRoomListen(room.name, true);
+    TrunkIPC.shareRoom(room.host, room.name, ttl);
+  }
+
+  isLineAdmin(rid: string) {
+    const room = this.rooms.get(rid);
+    if (!room) return false;
+    return room.host === this.ourId || !!this.galene.get(rid)?.isOperator;
+  }
+
+  @action
+  clearRoomError() {
+    this.roomError = null;
   }
 
   @action
@@ -1097,4 +1452,3 @@ export class RoomsStore extends EventsEmitter {
     this.rooms.delete(rid);
   }
 }
-

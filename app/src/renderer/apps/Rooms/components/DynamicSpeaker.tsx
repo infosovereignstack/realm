@@ -16,6 +16,7 @@ import { ContextMenuOption, useContextMenu } from 'renderer/components';
 import { LocalPeer } from '../store/LocalPeer';
 import { PeerClass } from '../store/Peer';
 import { PeerConnectionState } from '../store/room.types';
+import { useRoomsStore } from '../store/RoomsStoreContext';
 import { AudioWave } from './AudioWave';
 import { RoomType } from './rooms.stories';
 import { Video } from './Video';
@@ -110,6 +111,15 @@ const SpeakerPresenter = ({
     sublabel = <Sublabel>Disconnected</Sublabel>;
   }
 
+  // On a %trunk party line, an admin mutes for everyone (the host's
+  // %trunk keeps it); there is no kick there.
+  const roomsStore = useRoomsStore();
+  const isPartyLine = !!(room as any).sfu;
+  const isLineAdmin = isPartyLine && roomsStore.isLineAdmin(room.rid);
+  const adminMuted = (roomsStore.adminMuted.get(room.rid) ?? []).includes(
+    person
+  );
+
   const contextMenuOptions = useMemo(
     () =>
       isOur
@@ -156,19 +166,37 @@ const SpeakerPresenter = ({
                 evt.stopPropagation();
               },
             },
-            // only the creator can kick people
-            room.creator === ourId && {
-              style: { color: '#FD4E4E' },
-              id: `room-speaker-${person}-kick`,
-              label: 'Kick',
-              loading: false,
+            isLineAdmin && {
+              id: `room-speaker-${person}-moderate`,
+              label: adminMuted ? 'Unmute for everyone' : 'Mute for everyone',
               onClick: (evt: any) => {
                 evt.stopPropagation();
-                kickPeer(person);
+                roomsStore.moderateMember(room.rid, person, !adminMuted);
               },
             },
+            // only the creator can kick people (mesh rooms only)
+            !isPartyLine &&
+              room.creator === ourId && {
+                style: { color: '#FD4E4E' },
+                id: `room-speaker-${person}-kick`,
+                label: 'Kick',
+                loading: false,
+                onClick: (evt: any) => {
+                  evt.stopPropagation();
+                  kickPeer(person);
+                },
+              },
           ].filter(Boolean) as ContextMenuOption[]),
-    [peer?.status, peer?.isForceMuted, person, room.rid, type, isPinned]
+    [
+      peer?.status,
+      peer?.isForceMuted,
+      person,
+      room.rid,
+      type,
+      isPinned,
+      isLineAdmin,
+      adminMuted,
+    ]
   );
 
   useEffect(() => {
@@ -182,7 +210,7 @@ const SpeakerPresenter = ({
   const isSpeaking =
     (peer as PeerClass)?.isSpeaking && !(peer as PeerClass)?.isMuted;
 
-  const showMuteIcon = peer?.isMuted || peer?.isForceMuted;
+  const showMuteIcon = peer?.isMuted || peer?.isForceMuted || adminMuted;
   const isVideoOn = hasVideo || isScreenSharing;
 
   return (

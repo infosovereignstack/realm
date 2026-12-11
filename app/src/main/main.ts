@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, MenuItem, nativeImage } from 'electron';
 import Store from 'electron-store';
 
 import { RealmService } from '../os/realm.service';
+import { installTrunkBridge } from '../os/services/ship/trunk/trunk.bridge';
 import { AppUpdater } from './AppUpdater';
 import { setRealmCursor } from './helpers/cursorSettings';
 import { isMac, isMacWithCameraNotch } from './helpers/env';
@@ -179,6 +180,7 @@ export const bootStandaloneChat = () => {
 app
   .whenReady()
   .then(() => {
+    installTrunkBridge();
     updater = new AppUpdater();
     updater.checkingForUpdates = true;
     updater.checkForUpdates().then(() => {

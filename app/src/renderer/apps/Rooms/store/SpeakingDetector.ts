@@ -1,13 +1,18 @@
-import { LocalPeer } from './LocalPeer';
-import { PeerClass } from './Peer';
+// Anything with an audio stream that can be told it's speaking:
+// LocalPeer, PeerClass (mesh) and GalenePeer (party lines).
+type Speaker = {
+  audioStream?: MediaStream | null;
+  isSpeaking: boolean;
+  isSpeakingChanged: (isSpeaking: boolean) => void;
+};
 
 export interface IAudioAnalyser {
-  attach: (peer: LocalPeer) => void;
+  attach: (peer: Speaker) => void;
   detach: () => void;
 }
 
 export class SpeakingDetectionAnalyser {
-  peer: LocalPeer | PeerClass | null = null;
+  peer: Speaker | null = null;
   audioContext: AudioContext | null = null;
   mediaStreamSource: MediaStreamAudioSourceNode | null = null;
   analyser: AnalyserNode | null = null;
@@ -17,7 +22,7 @@ export class SpeakingDetectionAnalyser {
   averageFrequency = 0;
   lo = 0;
   hi = 0;
-  static initialize(peer: LocalPeer | PeerClass): IAudioAnalyser {
+  static initialize(peer: Speaker): IAudioAnalyser {
     const analyser = new SpeakingDetectionAnalyser();
     analyser.attach(peer);
     return analyser;
@@ -44,7 +49,7 @@ export class SpeakingDetectionAnalyser {
       }
     }
   }
-  attach(peer: LocalPeer | PeerClass) {
+  attach(peer: Speaker) {
     this.peer = peer;
     this.audioContext = new (window.AudioContext ||
       window.webkitAudioContext)();

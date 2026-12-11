@@ -39,6 +39,11 @@ const RoomsPresenter = () => {
       ? spacesStore.selected?.path ?? ''
       : '/our';
 
+  // Look for the space group's party line each time the list opens.
+  useEffect(() => {
+    roomsStore.discoverSpaceLine(spacePath);
+  }, [spacePath, roomsStore.status]);
+
   const rooms = roomsStore
     .getSpaceRooms(spacePath)
     .filter((room) => !(room.rtype === RoomType.background));
@@ -69,6 +74,16 @@ const RoomsPresenter = () => {
           Create
         </Button.TextButton>
       </Flex>
+      {roomsStore.roomError && (
+        <Text.Custom
+          fontSize={2}
+          mb={2}
+          color="intent-alert"
+          onClick={() => roomsStore.clearRoomError()}
+        >
+          {roomsStore.roomError}
+        </Text.Custom>
+      )}
       <Flex gap={8} flex={1} flexDirection="column" overflowY={'auto'}>
         {rooms?.length === 0 && (
           <Flex

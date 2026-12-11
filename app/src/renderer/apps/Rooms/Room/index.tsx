@@ -37,6 +37,15 @@ const RoomPresenter = () => {
 
   const [roomView, setRoomView] = useState<RoomViews>('voice');
   const isMuted = roomsStore.ourPeer.isMuted;
+  // party lines: an admin can mint a listen-only link through %trunk
+  const canShareListen =
+    !!roomsStore.currentRoom?.sfu &&
+    !!roomsStore.currentRid &&
+    roomsStore.isLineAdmin(roomsStore.currentRid);
+  const listenUrl =
+    roomsStore.listenLink && roomsStore.listenLink.rid === roomsStore.currentRid
+      ? roomsStore.listenLink.url
+      : null;
   const hasVideo = roomsStore.ourPeer.isVideoOn;
   const isScreenSharing = roomsStore.ourPeer.isScreenSharing;
 
@@ -134,6 +143,21 @@ const RoomPresenter = () => {
           </Flex>
         </Flex>
       </Flex>
+      {roomsStore.roomError && (
+        <Text.Custom
+          fontSize={2}
+          mb={2}
+          color="intent-alert"
+          onClick={() => roomsStore.clearRoomError()}
+        >
+          {roomsStore.roomError}
+        </Text.Custom>
+      )}
+      {listenUrl && (
+        <Text.Custom fontSize={2} mb={2} opacity={0.7}>
+          Listen link copied. It works for an hour.
+        </Text.Custom>
+      )}
       <Flex position="relative" flex={1} flexDirection="column">
         {roomView === 'voice' && <VoiceView />}
         {roomView === 'chat' && <RoomChat />}
@@ -217,7 +241,20 @@ const RoomPresenter = () => {
               }}
             />
           </Flex>
-          <Flex alignItems="center">
+          <Flex alignItems="center" gap={4}>
+            {canShareListen && (
+              <Button.IconButton
+                className="realm-cursor-hover"
+                size={30}
+                showOnHover
+                onClick={(evt) => {
+                  evt.stopPropagation();
+                  roomsStore.shareListenLink(rid);
+                }}
+              >
+                <Icon name="Link" size={20} opacity={0.9} />
+              </Button.IconButton>
+            )}
             <Badge
               wrapperHeight={26}
               wrapperWidth={26}

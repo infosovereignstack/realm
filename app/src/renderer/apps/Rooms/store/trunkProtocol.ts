@@ -87,3 +87,24 @@ export const ridOfRoomSig = (id: string) => {
   const [host, name] = id.slice(ROOM_SIG.length).split('/');
   return host && name ? lineRid(host, name) : null;
 };
+
+// A Tlon group's party line, as Talon names it: the group host's line
+// named after the group, so ~zod/our is line ~zod/our. A Realm space
+// path is the group flag with a leading slash.
+export const spacePathOfLine = (host: string, name: string) =>
+  `/${host}/${name}`;
+export const lineOfSpacePath = (spacePath: string) => {
+  const [host, ...rest] = spacePath.split('/').filter(Boolean);
+  if (!host?.startsWith('~') || rest.length === 0) return null;
+  return { host, name: rest.join('-') };
+};
+
+// Is a room path inside a space? "/~zod/our" holds "/~zod/our" and
+// "/~zod/our/..." (chats, notes) but not "/~zod/our2".
+export const pathInSpace = (path: string, space: string) => {
+  if (!path || !space) return false;
+  const i = path.indexOf(space);
+  if (i < 0) return false;
+  const next = path[i + space.length];
+  return next === undefined || next === '/';
+};

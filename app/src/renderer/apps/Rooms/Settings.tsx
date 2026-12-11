@@ -5,7 +5,11 @@ import { Button, Flex, Icon, Text } from '@holium/design-system/general';
 import { RadioOption, Select } from '@holium/design-system/inputs';
 
 import { MediaAccess } from 'os/types';
+import { toJS } from 'mobx';
+
+import { useAppState } from 'renderer/stores/app.store';
 import { MainIPC } from 'renderer/stores/ipc';
+import { shipStore } from 'renderer/stores/ship.store';
 
 import { useTrayApps } from '../store';
 import { DeviceType } from './store/RoomsStore';
@@ -156,6 +160,11 @@ const SettingsPresenter = ({
     });
   }, []);
 
+  // %trunk's own page: who may ring you, your call server, guest links
+  // and push devices. Realm doesn't duplicate any of it.
+  const { shellStore } = useAppState();
+  const trunkApp = shipStore.bazaarStore.catalog.get('trunk');
+
   return (
     <>
       <Flex
@@ -251,6 +260,18 @@ const SettingsPresenter = ({
             }}
           >
             {mediaStatus.camera === 'granted' ? 'Granted' : 'Grant'}
+          </Button.TextButton>
+        </Flex>
+        <Flex row alignItems="center" gap={2}>
+          <Text.Label mb={1} width={160}>
+            Calls on your ship
+          </Text.Label>
+          <Button.TextButton
+            style={{ fontWeight: 400 }}
+            isDisabled={!trunkApp}
+            onClick={() => trunkApp && shellStore.openWindow(toJS(trunkApp))}
+          >
+            Open %trunk
           </Button.TextButton>
         </Flex>
       </Flex>

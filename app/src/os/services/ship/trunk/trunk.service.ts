@@ -2,8 +2,11 @@ import log from 'electron-log';
 
 import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
+import { fetchSfuStatus, SfuStatus } from './trunk.bridge';
 import {
+  TrunkHostedRoom,
   TrunkIceServer,
+  TrunkSfu,
   TrunkLine,
   TrunkSig,
   TrunkStatus,
@@ -58,7 +61,10 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
 
   public async getStatus(): Promise<TrunkStatus> {
     try {
-      const res = await this._conduit().scry({ app: 'trunk', path: '/version' });
+      const res = await this._conduit().scry({
+        app: 'trunk',
+        path: '/version',
+      });
       const wire = typeof res?.wire === 'number' ? res.wire : null;
       if (wire === null) {
         return { state: 'missing', wire: null, minWire: TRUNK_MIN_WIRE };
@@ -121,8 +127,23 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
     }
   }
 
+  /** The ship's own call server, never its key; null if unreadable. */
+  public async getSfu(): Promise<TrunkSfu | null> {
+    try {
+      const res = await this._conduit().scry({ app: 'trunk', path: '/sfu' });
+      return res && typeof res === 'object' ? (res as TrunkSfu) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** A ticket's call server: its websocket endpoint and group name. */
+  public async getSfuStatus(location: string): Promise<SfuStatus> {
+    return fetchSfuStatus(location);
+  }
+
   /** Lines this ship hosts. */
-  public async getHostedLines(): Promise<TrunkLine[]> {
+  public async getHostedLines(): Promise<TrunkHostedRoom[]> {
     try {
       const res = await this._conduit().scry({ app: 'trunk', path: '/rooms' });
       return Array.isArray(res) ? res : [];
@@ -158,6 +179,41 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
 
   public closeRoom(name: string) {
     return this._act({ 'close-room': { name } });
+  }
+
+  /** Ask a line's host for a ticket; answered with ticket or denied. */
+  public joinRoom(host: string, name: string) {
+    return this._act({ 'join-room': { host, name } });
+  }
+
+  /** Bind (or, with null, unbind) a room we host to a group's roster. */
+  public bindRoom(name: string, group: { ship: string; name: string } | null) {
+    return this._act({ 'bind-room': { name, group } });
+  }
+
+  /** Mute or unmute a member for everyone (host or admins only). */
+  public moderateMember(
+    host: string,
+    name: string,
+    who: string,
+    mute: boolean
+  ) {
+    return this._act({ 'moderate-member': { host, name, who, mute } });
+  }
+
+  /** Ask for a line's gates and mute set; answered with access-state. */
+  public getRoomAccess(host: string, name: string) {
+    return this._act({ 'get-room-access': { host, name } });
+  }
+
+  /** Turn anonymous listening on or off for a room we host. */
+  public setRoomListen(name: string, listen: boolean) {
+    return this._act({ 'set-room-listen': { name, listen } });
+  }
+
+  /** Mint a listen link (at most an hour); answered with listen-link. */
+  public shareRoom(host: string, name: string, ttl: number) {
+    return this._act({ 'share-room': { host, name, ttl } });
   }
 
   /** Ask a host whether a line exists (recovers a missed invitation). */
