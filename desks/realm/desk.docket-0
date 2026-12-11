@@ -1,0 +1,10 @@
+:~
+    title+'Realm'
+    info+'Realm OS agents: spaces, bazaar, chat, notes, wallet. Use with the Realm desktop app.'
+    color+0xfe.9c4f
+    version+[0 10 0]
+    website+'https://github.com/holium/realm'
+    license+'MIT'
+    base+'realm'
+    site+/realm
+==
