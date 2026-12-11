@@ -142,3 +142,9 @@ urbit/*
 # Cypress local videos and screenshots
 **/cypress/videos
 **/cypress/screenshots
+# trunk-mesh harness build output
+app/test/trunk-mesh/www/harness.js
+app/test/trunk-mesh/www/simplepeer.min.js
+# local headless-test links
+app/release/app/.holium/
+app/release/app/assets
