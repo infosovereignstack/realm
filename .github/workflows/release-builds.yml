@@ -45,12 +45,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # better-sqlite3 needs Node 22 or newer.
+          node-version: 22
           cache: yarn
 
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get install --no-install-recommends -y libopenjp2-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libopenjp2-tools
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile --network-timeout 600000
