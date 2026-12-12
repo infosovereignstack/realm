@@ -29,7 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          # windows-latest has Visual Studio 18, which node-gyp cannot find
+          # yet; windows-2025 has Visual Studio 2022.
+          - os: windows-2025
             target: --win --x64
             files: app/release/build/*.exe
           - os: ubuntu-latest
