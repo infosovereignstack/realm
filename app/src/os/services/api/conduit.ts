@@ -512,10 +512,14 @@ export class Conduit extends EventEmitter {
         headers: this.headers,
         signal: this.abort.signal,
       });
+      // No response (not connected yet, or aborted): callers take undefined
+      // as "no answer". A stray Promise.reject here was an unhandled
+      // rejection on every early scry.
+      if (!response) return undefined;
       return response.json();
     } catch (err: any) {
-      log.error('scry error', app, path, err.response);
-      Promise.reject(err);
+      log.error('scry error', app, path, err?.response ?? err?.message);
+      return undefined;
     }
   }
 

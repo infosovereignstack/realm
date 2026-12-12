@@ -32,6 +32,8 @@ const AppViewPresenter = ({ isResizing, isDragging, appWindow }: Props) => {
   const webViewRef = useRef<HTMLWebViewElement>(null);
 
   const [appUrl, setAppUrl] = useState<string | null>(null);
+  // Set once a slashless site URL has failed and loaded with a slash.
+  const siteSlash = useRef(false);
 
   const isActive = shellStore.getWindowByAppId(appWindow.appId)?.isActive;
 
@@ -92,12 +94,41 @@ const AppViewPresenter = ({ isResizing, isDragging, appWindow }: Props) => {
         // exactly; a query string there gave Telurphone, Glurff and the
         // like a blank page. Open it at its own path.
         appUrl = `${loggedInAccount.serverUrl}${appWindow.href?.site}`;
+        if (siteSlash.current && !appUrl.endsWith('/')) appUrl += '/';
       }
 
       setAppUrl(appUrl);
     }
 
+    // A site that lives at /apps/x/ answers /apps/x with a redirect, and a
+    // webview cancels that redirect: the load stops with nothing committed
+    // (no did-fail-load), and Glurff opened blank. When a slashless site URL
+    // stops loading without a page, load it with the slash.
+    const onStopNoPage = () => {
+      const src = webView?.getAttribute('src') ?? '';
+      if (
+        !appWindow.href?.site ||
+        !src.startsWith('http') ||
+        src.endsWith('/') ||
+        src.includes('?') ||
+        siteSlash.current
+      ) {
+        return;
+      }
+      let committed = '';
+      try {
+        committed = webView.getURL();
+      } catch {
+        return;
+      }
+      if (committed) return;
+      siteSlash.current = true;
+      setAppUrl(`${src}/`);
+    };
+    webView?.addEventListener('did-stop-loading', onStopNoPage);
+
     return () => {
+      webView?.removeEventListener('did-stop-loading', onStopNoPage);
       setReady(false);
     };
   }, [
