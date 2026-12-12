@@ -29,9 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # windows-latest has Visual Studio 18, which node-gyp cannot find
-          # yet; windows-2025 has Visual Studio 2022.
-          - os: windows-2025
+          - os: windows-latest
             target: --win --x64
             files: app/release/build/*.exe
           - os: ubuntu-latest
@@ -77,7 +75,15 @@ jobs:
       - name: Native modules for Electron
         working-directory: app/release/app
         run: |
-          yarn install --frozen-lockfile --network-timeout 600000
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # The install scripts compile better-sqlite3 for Node with
+            # node-gyp, which cannot find the runner's Visual Studio 18.
+            # Electron needs its own build anyway: electron-rebuild below
+            # fetches the prebuilt Electron binaries.
+            yarn install --frozen-lockfile --ignore-scripts --network-timeout 600000
+          else
+            yarn install --frozen-lockfile --network-timeout 600000
+          fi
           ../../node_modules/.bin/electron-rebuild --force --types prod,dev,optional --module-dir .
 
       - name: Build
