@@ -501,7 +501,9 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
       );
 
       if (serverId.toLowerCase() !== cookiePatp.toLowerCase()) {
-        throw new Error('Invalid serverCode.');
+        throw new Error(
+          `That access code belongs to ~${cookiePatp.replace(/^~/, '')}, not ${serverId}. Check the ship name and access code.`
+        );
       }
 
       this.cookie = sanitizedCookie;

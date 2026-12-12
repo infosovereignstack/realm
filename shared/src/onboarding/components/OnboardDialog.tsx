@@ -75,8 +75,12 @@ export const OnboardDialog = ({
       const successfull = await onNext?.(values);
       if (!successfull) throw new Error('Something went wrong.');
     } catch (error: any) {
-      if (typeof error === 'string') setSubmitErrorMessage(error);
-      else if (error.message) setSubmitErrorMessage(error.message);
+      // Errors from the main process arrive as "Error invoking remote
+      // method 'x': Error: <message>"; show only the message.
+      const clean = (m: string) =>
+        m.replace(/^Error invoking remote method '[^']*': (\w*Error: )?/, '');
+      if (typeof error === 'string') setSubmitErrorMessage(clean(error));
+      else if (error.message) setSubmitErrorMessage(clean(error.message));
       else setSubmitErrorMessage('Something went wrong.');
     }
   };

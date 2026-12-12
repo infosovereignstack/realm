@@ -18,21 +18,47 @@ export async function getCookie({
   log.info(`Getting cookie for ${serverUrl}`);
   let cookie: string | null;
   const controller = new AbortController();
+  // A busy ship can take several seconds to answer a login; at 10s a
+  // wrong code sometimes read as "couldn't reach your ship".
   const timeout = setTimeout(() => {
     controller.abort();
-  }, 10000);
+  }, 30000);
+  // An access code is four words joined by dashes; a pasted one can carry
+  // a leading ~, spaces or capitals.
+  const code = serverCode
+    .trim()
+    .replace(/^~/, '')
+    .replace(/\s*-\s*|\s+/g, '-')
+    .toLowerCase();
+  let response: Response;
   try {
-    const response = await fetch(`${serverUrl}/~/login`, {
+    response = await fetch(`${serverUrl}/~/login`, {
       method: 'POST',
-      body: `password=${serverCode.trim()}`,
+      body: `password=${code}`,
       headers: {
         'Content-Type': 'text/plain',
       },
       credentials: 'include', // TODO test this
       signal: controller.signal,
     });
+  } catch (e) {
+    clearTimeout(timeout);
+    log.error(`Error reaching ${serverUrl}`, e);
+    throw new Error(
+      `Couldn't reach your ship at ${serverUrl}. Check the URL and that your ship is running.`
+    );
+  }
+  try {
+    if (response.status === 400) {
+      // Eyre answers a wrong code with 400.
+      throw new Error(
+        "Your ship rejected this access code. Use your ship's +code (in Landscape: System Preferences → Access Key), not your StarTram password."
+      );
+    }
     if (!response.ok) {
-      throw new Error(`Bad response from server: ${response.status}`);
+      throw new Error(
+        `Your ship didn't accept the login (HTTP ${response.status}). Check the URL and access code.`
+      );
     }
     cookie = response.headers.get('set-cookie');
     const ship = cookie?.split('; ')[0].split('=')[0].replace('urbauth-', '');
