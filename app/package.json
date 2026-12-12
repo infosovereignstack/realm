@@ -215,7 +215,9 @@
       "target": [
         "AppImage"
       ],
-      "category": "Development"
+      "category": "Development",
+      "executableName": "realm",
+      "artifactName": "${productName}-${version}.${ext}"
     },
     "directories": {
       "app": "release/app",

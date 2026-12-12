@@ -14,8 +14,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build, e.g. v0.0.5
+        description: Release tag to attach the builds to, e.g. v0.0.5
         required: true
+      ref:
+        description: Commit or branch to build from (default, the tag)
+        required: false
 
 permissions:
   contents: write
@@ -41,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.ref || env.TAG }}
 
       - uses: actions/setup-node@v4
         with:
