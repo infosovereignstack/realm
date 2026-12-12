@@ -7,6 +7,7 @@ import { RadioList, RadioOption } from '@holium/design-system/inputs';
 import { useAppState } from 'renderer/stores/app.store';
 
 import { AboutPanel } from './panels/AboutPanel';
+import { ChatPanel } from './panels/ChatPanel';
 import { CustomDomainPanel } from './panels/CustomDomainPanel';
 import { HelpPanel } from './panels/HelpPanel';
 import { HostingPanel } from './panels/HostingPanel';
@@ -18,6 +19,7 @@ import { ThemePanel } from './panels/ThemePanel';
 
 type SystemPanelType =
   | 'system'
+  | 'chat'
   | 'theme'
   | 'custom-domain'
   | 'hosting'
@@ -83,6 +85,12 @@ const SystemAppPresenter = () => {
       sublabel: 'Display, sounds, notifications',
     },
     {
+      icon: 'Messages',
+      label: 'Chat',
+      value: 'chat',
+      sublabel: 'Sorting, groups and DMs',
+    },
+    {
       icon: 'Palette',
       label: 'Theme',
       value: 'theme',
@@ -104,14 +112,14 @@ const SystemAppPresenter = () => {
 
   const options: RadioOption[] = isSelfHosted
     ? [
-        ...baseOptions.slice(0, 2),
+        ...baseOptions.slice(0, 3),
         ...selfHostedOptions,
-        ...baseOptions.slice(2),
+        ...baseOptions.slice(3),
       ]
     : [
-        ...baseOptions.slice(0, 2),
+        ...baseOptions.slice(0, 3),
         ...holiumServerOptions,
-        ...baseOptions.slice(2),
+        ...baseOptions.slice(3),
       ];
 
   return (
@@ -162,6 +170,7 @@ const SystemAppPresenter = () => {
 
       <Flex flex={3} overflowX="hidden">
         {systemPanel === 'system' && <SystemPanel />}
+        {systemPanel === 'chat' && <ChatPanel />}
         {systemPanel === 'theme' && <ThemePanel />}
         {systemPanel === 'custom-domain' && <CustomDomainPanel />}
         {systemPanel === 'hosting' && <HostingPanel />}

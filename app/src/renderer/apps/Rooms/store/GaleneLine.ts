@@ -195,6 +195,9 @@ export type GaleneTicket = {
   token: string;
 };
 
+/** The call server dropped a joined line: the store fetches a new ticket. */
+export const LINE_DROPPED = 'line-dropped';
+
 export type GaleneLineEvents = {
   onPresent: (ships: string[]) => void;
   onPeer: (peer: GalenePeer) => void;
@@ -408,14 +411,10 @@ export class GaleneLine {
         line.end("Couldn't reach the line's call server.");
         return;
       }
-      // a drop we didn't ask for: rejoin a few times, as trunk's guest page does
-      if (line.tries < 3) {
-        line.tries++;
-        line.teardown();
-        setTimeout(() => !line.closed && line.open(), 1500 * line.tries);
-        return;
-      }
-      line.end('Disconnected from the line.');
+      // A drop we didn't ask for. The ticket's token is short-lived, so
+      // rejoining with it again fails; the store asks the host for a new
+      // ticket instead, as trunk's guest page does.
+      line.end(LINE_DROPPED);
     };
 
     conn.connect(this.endpoint);

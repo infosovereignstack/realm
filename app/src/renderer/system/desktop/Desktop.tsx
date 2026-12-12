@@ -5,6 +5,7 @@ import { useAppState } from 'renderer/stores/app.store';
 
 import { AppWindowManager } from './AppWindowManager';
 import { HomePane } from './components/Home/HomePane';
+import { StartMenu } from './components/Home/StartMenu';
 import { SystemBar } from './components/SystemBar/SystemBar';
 import { TrayManager } from './TrayManager';
 import { useDeeplink } from './useDeeplink';
@@ -31,7 +32,10 @@ const DesktopPresenter = () => {
       <Layer zIndex={0}>
         <AppWindowManager />
       </Layer>
-      <Layer zIndex={16}>{shellStore.isHomePaneOpen && <HomePane />}</Layer>
+      <Layer zIndex={16}>
+        {shellStore.isHomePaneOpen &&
+          (shellStore.appLauncher === 'start' ? <StartMenu /> : <HomePane />)}
+      </Layer>
       <Layer zIndex={14}>
         <Bottom size={56}>
           <SystemBar />

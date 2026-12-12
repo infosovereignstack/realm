@@ -155,6 +155,8 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     return { path, pending: true, content: fragments };
   }
 
+  // %channels' c-react names the reacting ship `ship`; %chat's writ
+  // deltas name it `author`. With `author`, %channels drops the poke.
   private async _react(whom: Whom, msgId: string, unified: string) {
     const react = unifiedToGlyph(unified);
     const thread = this.chatDB?.describeMessage(msgId)?.threadParent;
@@ -164,13 +166,13 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
           post: {
             reply: {
               id: dot(thread),
-              action: { 'add-react': { id: dot(msgId), author: this._our(), react } },
+              action: { 'add-react': { id: dot(msgId), ship: this._our(), react } },
             },
           },
         });
       }
       return this._pokeChannel(whom.nest, {
-        post: { 'add-react': { id: dot(msgId), author: this._our(), react } },
+        post: { 'add-react': { id: dot(msgId), ship: this._our(), react } },
       });
     }
     const delta = { 'add-react': { author: this._our(), react } };
@@ -188,7 +190,7 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
   private async _unreact(whom: Whom, msgId: string) {
     if (whom.kind === 'channel') {
       return this._pokeChannel(whom.nest, {
-        post: { 'del-react': { id: dot(msgId), author: this._our() } },
+        post: { 'del-react': { id: dot(msgId), ship: this._our() } },
       });
     }
     return this._pokeMessage(whom, msgId, { 'del-react': this._our() }, null);

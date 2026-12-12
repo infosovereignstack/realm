@@ -39,7 +39,7 @@ import { SoundActions } from 'renderer/lib/sound';
 import { RealmIPC, TrunkIPC } from 'renderer/stores/ipc';
 import { shipStore } from 'renderer/stores/ship.store';
 
-import { GaleneLine, GalenePeer } from './GaleneLine';
+import { GaleneLine, GalenePeer, LINE_DROPPED } from './GaleneLine';
 import { LocalPeer } from './LocalPeer';
 import { PeerClass } from './Peer';
 import { DataPacket, DataPacketKind } from './room.types';
@@ -234,6 +234,9 @@ export class RoomsStore extends EventsEmitter {
   @observable ourSfu: TrunkSfu | null = null;
   // the last thing that went wrong joining a line, for the Rooms UI
   @observable roomError: string | null = null;
+  // A party line the call server dropped, being joined again.
+  @observable reconnecting: string | null = null;
+  private partyRetries = new Map<string, number>();
   // the last listen link %trunk minted for us
   @observable listenLink: { rid: string; url: string; expires: number } | null =
     null;
@@ -1077,8 +1080,11 @@ export class RoomsStore extends EventsEmitter {
     if (room.kind === 'call') return this.hangup(rid);
     room.removePeer(this.ourId);
     TrunkIPC.leaveRoom(room.host, room.name);
-    // a host closes a line it leaves empty, as Realm always did
-    if (room.host === this.ourId && room.present.length === 0) {
+    this.partyRetries.delete(rid);
+    if (this.reconnecting === rid) this.reconnecting = null;
+    // A host closes a mesh room it leaves empty, as Realm always did. A
+    // party line outlives its callers on trunk: leaving only leaves.
+    if (!room.sfu && room.host === this.ourId && room.present.length === 0) {
       TrunkIPC.closeRoom(room.name);
       this.endLocally(rid);
       this._removeRoom(rid);
@@ -1357,6 +1363,7 @@ export class RoomsStore extends EventsEmitter {
         onData: (from, data) => this.onDataChannel(rid, from, data),
         onAdminMuted: (ship, muted) => this.onAdminMuted(rid, ship, muted),
         onEnded: (why) => {
+          if (why === LINE_DROPPED) return this.rejoinParty(rid);
           runInAction(() => (this.roomError = why));
           this.leaveRoom(rid);
         },
@@ -1365,11 +1372,36 @@ export class RoomsStore extends EventsEmitter {
     this.galene.set(rid, line);
     line
       .connect(this.ourPeer.audioStream ?? null, this.ourPeer.isMuted)
-      .then(() => this.syncPartyVideo())
+      .then(() => {
+        this.partyRetries.delete(rid);
+        runInAction(() => {
+          if (this.reconnecting === rid) this.reconnecting = null;
+        });
+        this.syncPartyVideo();
+      })
       .catch((e: Error) => {
         runInAction(() => (this.roomError = e.message));
         this.leaveRoom(rid);
       });
+  }
+
+  /** The call server dropped us: get a fresh ticket and join again. */
+  @action
+  rejoinParty(rid: string) {
+    this.galene.delete(rid);
+    const tries = (this.partyRetries.get(rid) ?? 0) + 1;
+    if (tries > 3 || !this.tracking.has(rid)) {
+      this.partyRetries.delete(rid);
+      this.reconnecting = null;
+      this.roomError = 'Disconnected from the line.';
+      this.leaveRoom(rid);
+      return;
+    }
+    this.partyRetries.set(rid, tries);
+    this.reconnecting = rid;
+    setTimeout(() => {
+      if (this.tracking.has(rid)) this.joinParty(rid);
+    }, 1000 * tries);
   }
 
   @action

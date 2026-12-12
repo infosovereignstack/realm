@@ -139,6 +139,9 @@ export type ChatPathMetadata = {
   timestamp: string;
   reactions?: string;
   peer?: string; // if type is dm, this is the peer
+  space?: string;
+  groupTitle?: string;
+  groupImage?: string;
 };
 
 export type ChatPathType = 'dm' | 'group' | 'space' | 'self';

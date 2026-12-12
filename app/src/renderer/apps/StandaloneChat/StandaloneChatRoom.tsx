@@ -139,7 +139,7 @@ const StandaloneChatRoomPresenter = () => {
           <Flex gap={12} flex={1} justifyContent="center" alignItems="center">
             <CommButton
               icon="RoomLeave"
-              tooltip="Leave room"
+              tooltip="Leave party line"
               size={22}
               customBg="intent-alert"
               onClick={onClickLeaveRoom}

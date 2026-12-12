@@ -169,6 +169,24 @@ const showSystemCursorCss = `
   *:focus:not(:focus-visible) {
     cursor: auto !important;
   }
+  /* Window corners: show that a click here resizes. More specific than
+     the rules above, so they win over them. */
+  .app-window-resize.resize-nw,
+  .app-window-resize.resize-nw:hover,
+  .app-window-resize.resize-nw:active,
+  .app-window-resize.resize-se,
+  .app-window-resize.resize-se:hover,
+  .app-window-resize.resize-se:active {
+    cursor: nwse-resize !important;
+  }
+  .app-window-resize.resize-ne,
+  .app-window-resize.resize-ne:hover,
+  .app-window-resize.resize-ne:active,
+  .app-window-resize.resize-sw,
+  .app-window-resize.resize-sw:hover,
+  .app-window-resize.resize-sw:active {
+    cursor: nesw-resize !important;
+  }
 `;
 
 const hideSystemCursor = (webContents: Electron.WebContents) => {

@@ -1,3 +1,4 @@
+import log from 'electron-log';
 import Database from 'better-sqlite3-multiple-ciphers';
 
 import { BedrockSchema } from 'os/types';
@@ -18,6 +19,21 @@ const SentenceSchema: BedrockSchema = [
   ['sentence', 't'],
   ['word-id', 'id'],
 ];
+
+// One row per pal, in a ship's own /~ship/lexicon path: how a ship
+// tells the ships it shares its Lexicon with who its %pals are.
+const PalSchema: BedrockSchema = [['pal', 'p']];
+const PAL_TYPE = '/lexicon-pal/0v1';
+// How far the Lexicon network reaches: Pals+3 is four hops.
+const MAX_HOPS = 4;
+
+const sig = (ship: string) => (ship.startsWith('~') ? ship : `~${ship}`);
+
+/** `/~our/pals-N`: the Lexicon view of our pals network, N hops past our pals. */
+export const parseNetworkPath = (path: string) => {
+  const m = /^\/(~[a-z-]+)\/pals-([0-3])$/.exec(path);
+  return m ? { ship: m[1], radius: Number(m[2]) } : null;
+};
 
 const RelatedSchema: BedrockSchema = [
   ['related', 't'],
@@ -50,6 +66,13 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     }
   }
 
+  // ship -> hops from us, across %pals, as far as MAX_HOPS.
+  private network = new Map<string, number>();
+  // The radius the open Lexicon view shows, for live updates.
+  private viewRadius = 0;
+  private networkSync: Promise<void> | null = null;
+  private resyncAgain = false;
+
   async init() {
     //insert all the words/votes/definitions/sentences in our local sqlite database
     const { words, votes, definitions, sentences } = await this._getState();
@@ -57,6 +80,22 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     this._insertWords(words);
     this._insertDefinitions(definitions);
     this._insertSentences(sentences);
+    const conduit = APIConnection.getInstance().conduit;
+    conduit.watch({
+      app: 'bedrock',
+      path: '/db',
+      onEvent: (data: any) => this._onDbChanges(data),
+      onError: () => log.warn('lexicon: bedrock /db watch refused'),
+    });
+    for (const path of ['/targets', '/leeches']) {
+      conduit.watch({
+        app: 'pals',
+        path,
+        onEvent: () => this._syncNetwork(),
+        onError: () => log.warn('lexicon: %pals watch refused', path),
+      });
+    }
+    this._syncNetwork();
     return;
   }
   // INSERT statements
@@ -400,6 +439,7 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
    */
   async createWord(path: string, word: string) {
     const data = [word];
+    path = this._writePath(path);
 
     return this.runThread(path, LEXICON_BEDROCK_TYPES.WORD, data, WordSchema);
   }
@@ -418,6 +458,7 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
   }
   async createDefinition(path: string, wordID: string, definition: string) {
     const data = [definition, wordID];
+    path = this._writePath(path);
     return await this.runThread(
       path,
       LEXICON_BEDROCK_TYPES.DEFINITION,
@@ -427,6 +468,7 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
   }
   async createSentence(path: string, wordID: string, sentence: string) {
     const data = [sentence, wordID];
+    path = this._writePath(path);
     return await this.runThread(
       path,
       LEXICON_BEDROCK_TYPES.SENTENCE,
@@ -436,6 +478,7 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
   }
   async createRelated(path: string, wordID: string, related: string) {
     const data = [related, wordID];
+    path = this._writePath(path);
     return await this.runThread(
       path,
       LEXICON_BEDROCK_TYPES.RELATED,
@@ -451,15 +494,25 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     ship: string
   ) {
     if (vote === null) {
-      return await this.remove(voteId, path, LEXICON_BEDROCK_TYPES.VOTE);
+      const row: any = this.db
+        ?.prepare(`SELECT path FROM ${LEXICON_TABLES.VOTES} WHERE id = ?`)
+        .get(voteId);
+      return await this.remove(
+        voteId,
+        row?.path ?? this._writePath(path),
+        LEXICON_BEDROCK_TYPES.VOTE
+      );
     } else {
+      // A vote lives in our own path; it names the word's path as its parent.
+      const parentPath = this._rowPath(wordID) ?? path;
+      path = this._writePath(path);
       // Example vote
       const data = {
         up: vote,
         ship,
         'parent-type': LEXICON_BEDROCK_TYPES.WORD,
         'parent-id': wordID,
-        'parent-path': path,
+        'parent-path': parentPath,
       };
 
       // add conditionals for editing instead of creating
@@ -467,6 +520,12 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     }
   }
   async subscribePath(path: string) {
+    const view = parseNetworkPath(path);
+    if (view) {
+      // The bedrock /db watch from init carries every path we hold.
+      this.viewRadius = view.radius;
+      return true;
+    }
     return APIConnection.getInstance().conduit.watch({
       app: 'bedrock',
       path: `/path${path}`,
@@ -520,7 +579,201 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     }
   }
   getPath(path: string) {
-    return this._getPath(path);
+    const view = parseNetworkPath(path);
+    if (!view) return this._getPath(path);
+    this.viewRadius = view.radius;
+    const merged = { words: [], definitions: [], sentences: [], votes: [] } as any;
+    for (const p of this._networkPaths(view.radius)) {
+      const part: any = this._getPath(p);
+      merged.words.push(...(part.words ?? []));
+      merged.definitions.push(...(part.definitions ?? []));
+      merged.sentences.push(...(part.sentences ?? []));
+      merged.votes.push(...(part.votes ?? []));
+    }
+    return merged;
+  }
+
+  /** The network as the settings menu shows it: hops -> ships. */
+  getNetwork() {
+    const byHops: Record<number, string[]> = {};
+    this.network.forEach((hops, ship) => {
+      (byHops[hops] = byHops[hops] ?? []).push(ship);
+    });
+    return byHops;
+  }
+
+  //
+  // The pals network
+  //
+
+  private _our() {
+    return sig(APIConnection.getInstance().conduit.ship);
+  }
+
+  private _ourPath() {
+    return `/${this._our()}/lexicon`;
+  }
+
+  /** Where a write from the network view goes: our own path. */
+  private _writePath(path: string) {
+    return parseNetworkPath(path) ? this._ourPath() : path;
+  }
+
+  private _rowPath(id: string): string | null {
+    if (!this.db?.open) return null;
+    for (const table of [
+      LEXICON_TABLES.WORDS,
+      LEXICON_TABLES.DEFINITIONS,
+      LEXICON_TABLES.SENTENCES,
+    ]) {
+      const row: any = this.db
+        .prepare(`SELECT path FROM ${table} WHERE id = ?`)
+        .get(id);
+      if (row) return row.path;
+    }
+    return null;
+  }
+
+  /** Paths of us and of every ship within [radius] hops past our pals. */
+  private _networkPaths(radius: number) {
+    const paths = [this._ourPath()];
+    this.network.forEach((hops, ship) => {
+      if (hops >= 1 && hops <= radius + 1) paths.push(`/${ship}/lexicon`);
+    });
+    return paths;
+  }
+
+  private _inView(path: string) {
+    return this._networkPaths(this.viewRadius).includes(path);
+  }
+
+  private _onDbChanges(data: any) {
+    const changes: any[] = Array.isArray(data) ? data : [];
+    let palsChanged = false;
+    const visible: any[] = [];
+    for (const change of changes) {
+      const type = change?.row?.type ?? change?.type;
+      if (type === PAL_TYPE) {
+        palsChanged = true;
+        continue;
+      }
+      this.onUpdate([change]);
+      const path = change?.row?.path ?? change?.path;
+      if (!path || this._inView(path)) visible.push(change);
+    }
+    if (visible.length) {
+      this.sendUpdate({ type: 'lexicon-update', payload: visible });
+    }
+    if (palsChanged) this._syncNetwork();
+  }
+
+  private _poke(json: any) {
+    return APIConnection.getInstance()
+      .conduit.poke({ app: 'bedrock', mark: 'db-action', json })
+      .catch((e: any) => log.warn('lexicon: bedrock refused', Object.keys(json)[0], e));
+  }
+
+  /** One sync at a time; a request during one runs it once more after. */
+  private _syncNetwork(): Promise<void> {
+    if (this.networkSync) {
+      this.resyncAgain = true;
+      return this.networkSync;
+    }
+    this.networkSync = this._doSyncNetwork()
+      .catch((e) => log.warn('lexicon: network sync failed', e))
+      .finally(() => {
+        this.networkSync = null;
+        if (this.resyncAgain) {
+          this.resyncAgain = false;
+          this._syncNetwork();
+        }
+      });
+    return this.networkSync;
+  }
+
+  private async _doSyncNetwork() {
+    const conduit = APIConnection.getInstance().conduit;
+    const our = this._our();
+    const ourPath = this._ourPath();
+    const pals = await conduit.scry({ app: 'pals', path: '/json' });
+    if (!pals) {
+      log.warn('lexicon: %pals did not answer; is it installed?');
+      return;
+    }
+    const ourPals = Object.keys(pals.outgoing ?? {}).map(sig);
+    let state = await conduit.scry({ app: 'bedrock', path: '/db' });
+    if (!state) return;
+
+    // Our own path, which we host.
+    const hasPath = (state.paths ?? []).some((p: any) => p.path === ourPath);
+    if (!hasPath) {
+      await this._poke({
+        'create-path': {
+          path: ourPath,
+          replication: 'host',
+          peers: [{ ship: our, role: 'host' }],
+        },
+      });
+      state = (await conduit.scry({ app: 'bedrock', path: '/db' })) ?? state;
+    }
+
+    // Publish our pals, as rows of our path.
+    const palRows: any[] =
+      (state['data-tables'] ?? []).find((t: any) => t.type === PAL_TYPE)?.rows ?? [];
+    const palOf = (r: any) => sig(String(r.data?.pal ?? ''));
+    const mine = palRows.filter((r) => r.path === ourPath);
+    const published = new Set(mine.map(palOf));
+    for (const pal of ourPals) {
+      if (!published.has(pal)) {
+        await this._poke({
+          create: { path: ourPath, type: PAL_TYPE, data: [pal], schema: PalSchema },
+        });
+      }
+    }
+    for (const row of mine) {
+      if (!ourPals.includes(palOf(row))) {
+        await this._poke({ remove: { id: row.id, path: ourPath, type: PAL_TYPE } });
+      }
+    }
+
+    // Walk the pals graph: our pals from %pals, everyone else's from
+    // the pal rows of the paths they share with us.
+    const palsOf = (ship: string) =>
+      ship === our
+        ? ourPals
+        : palRows.filter((r) => r.path === `/${ship}/lexicon`).map(palOf);
+    const hops = new Map<string, number>([[our, 0]]);
+    let frontier = [our];
+    for (let d = 1; d <= MAX_HOPS && frontier.length; d++) {
+      const next: string[] = [];
+      for (const ship of frontier) {
+        for (const pal of palsOf(ship)) {
+          if (!hops.has(pal)) {
+            hops.set(pal, d);
+            next.push(pal);
+          }
+        }
+      }
+      frontier = next;
+    }
+    hops.delete(our);
+    this.network = hops;
+
+    // Share our path with the whole network, and only with it.
+    const peers = (state.peers ?? [])
+      .filter((p: any) => p.path === ourPath && p.ship !== our)
+      .map((p: any) => sig(p.ship));
+    for (const ship of hops.keys()) {
+      if (!peers.includes(ship)) {
+        await this._poke({ 'add-peer': { path: ourPath, ship, role: 'member' } });
+      }
+    }
+    for (const ship of peers) {
+      if (!hops.has(ship)) {
+        await this._poke({ 'kick-peer': { path: ourPath, ship } });
+      }
+    }
+    this.sendUpdate({ type: 'lexicon-network', payload: this.getNetwork() });
   }
   _getPath(path: string) {
     // fetch from db all the rows lexicon needs at the given path

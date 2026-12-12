@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { observer } from 'mobx-react';
 
 import { Button, Flex, Text } from '@holium/design-system/general';
-import { CheckBox } from '@holium/design-system/inputs';
+import { CheckBox, RadioGroup } from '@holium/design-system/inputs';
 
 import { MediaAccess, MediaAccessStatus } from 'os/types';
+import { useAppState } from 'renderer/stores/app.store';
 import { MainIPC } from 'renderer/stores/ipc';
 import { useShipStore } from 'renderer/stores/ship.store';
 
@@ -33,6 +34,7 @@ const colorMap: Record<MediaAccessStatus, string> = {
 
 const SystemPanelPresenter = () => {
   const { settingsStore } = useShipStore();
+  const { shellStore } = useAppState();
   // const { bazaarStore, friends, spacesStore, bulletinStore } = useShipStore();
 
   const [mediaStatus, setMediaStatus] = useState<MediaAccess>({
@@ -105,6 +107,23 @@ const SystemPanelPresenter = () => {
               label="Disable system sounds."
               isChecked={!settingsStore.systemSoundsEnabled}
               onChange={settingsStore.toggleSystemSoundsEnabled}
+            />
+          </SettingControl>
+        }
+      />
+      <SettingSection
+        title="App Launcher"
+        body={
+          <SettingControl label="Realm button opens">
+            <RadioGroup
+              options={[
+                { label: 'Landscape', value: 'landscape' },
+                { label: 'Start menu', value: 'start' },
+              ]}
+              selected={shellStore.appLauncher}
+              onClick={(value) =>
+                shellStore.setAppLauncher(value as 'landscape' | 'start')
+              }
             />
           </SettingControl>
         }

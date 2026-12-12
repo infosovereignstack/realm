@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { Outlet, useNavigate, useParams } from 'react-router-dom';
 
 import { Flex } from '@holium/design-system/general';
@@ -8,8 +8,9 @@ import { AddWord, SearchBar } from '.';
 
 interface Props {
   selectedSpace: string;
+  headerLeft?: ReactNode;
 }
-export const Navigation = ({ selectedSpace }: Props) => {
+export const Navigation = ({ selectedSpace, headerLeft }: Props) => {
   const { ship, group, word: wordView } = useParams();
   //presisted space data for filtering search correctly
   const navigate = useNavigate();
@@ -40,6 +41,7 @@ export const Navigation = ({ selectedSpace }: Props) => {
     <Flex
       style={{
         minHeight: 'calc(100% - 20px)',
+        position: 'relative',
       }}
       flexDirection="column"
       alignItems="center"
@@ -47,6 +49,13 @@ export const Navigation = ({ selectedSpace }: Props) => {
       marginLeft="20px"
       marginBottom="20px"
     >
+      {headerLeft && (
+        <Flex
+          style={{ position: 'absolute', left: -12, top: 12, zIndex: 3 }}
+        >
+          {headerLeft}
+        </Flex>
+      )}
       <SearchBar
         addModalOpen={addModalOpen}
         onAddWord={(searchQuery) => {

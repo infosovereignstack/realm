@@ -189,7 +189,14 @@ function registerOnUpdateListener() {
 
   LexiconIPC.onUpdate(async (update: LexiconUpdateType) => {
     //update lexicon store with the latest update
-    shipStore.lexiconStore.setUpdate(update?.payload);
+    if (update?.type === 'lexicon-network') {
+      shipStore.lexiconStore.setNetwork(update.payload);
+      return;
+    }
+    const payload = update?.payload;
+    shipStore.lexiconStore.setUpdate(
+      Array.isArray(payload) ? payload : payload ? [payload] : null
+    );
   });
   TroveIPC.onUpdate(async (update: TroveUpdateType) => {
     //update trove store with the latest update

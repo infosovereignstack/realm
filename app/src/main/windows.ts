@@ -69,7 +69,8 @@ export const createRealmWindow = (
     newRealmWindow.webContents.send('add-key-listeners');
   });
 
-  newRealmWindow.on('ready-to-show', () => {
+  // Once: webviews fire ready-to-show again (see hasBeenExpanded).
+  newRealmWindow.once('ready-to-show', () => {
     if (process.env.START_MINIMIZED) {
       newRealmWindow.minimize();
     } else {

@@ -129,7 +129,7 @@ const NewRoomPresenter = () => {
             textTransform="uppercase"
             fontWeight={600}
           >
-            New Room
+            New Party Line
           </Text.Custom>
         </Flex>
         <Flex ml={1} pl={2} pr={2}></Flex>
@@ -144,7 +144,7 @@ const NewRoomPresenter = () => {
               width="100%"
               type="text"
               autoFocus
-              placeholder="Name your room"
+              placeholder="Name your party line"
               value={name.state.value}
               error={
                 name.computed.isDirty && name.computed.ifWasEverBlurredThenError

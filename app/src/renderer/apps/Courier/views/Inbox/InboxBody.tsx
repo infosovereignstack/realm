@@ -1,16 +1,20 @@
 import { useCallback, useState } from 'react';
 
-import { Button, Flex, Icon } from '@holium/design-system/general';
+import { Button, Flex, Icon, Text } from '@holium/design-system/general';
 import { TextInput } from '@holium/design-system/inputs';
 
-import { ChatModelType } from 'renderer/stores/models/chat.model';
+import { InboxEntry } from 'renderer/stores/chat.store';
 
 import { InboxBodyHeaderContainer } from './InboxBody.styles';
 import { InboxBodyList } from './InboxBodyList';
 import { InboxBodyLoadingHeader } from './InboxBodyLoadingHeader';
 
 type Props = {
-  inboxes: ChatModelType[];
+  inboxes: InboxEntry[];
+  // The group whose channels are listed, if one is open.
+  openGroupTitle?: string;
+  onClickGroup: (space: string) => void;
+  onCloseGroup: () => void;
   accountIdentity: string | undefined;
   spacePath: string | undefined;
   isLoading: boolean;
@@ -23,6 +27,9 @@ type Props = {
 
 export const InboxBody = ({
   inboxes,
+  openGroupTitle,
+  onClickGroup,
+  onCloseGroup,
   accountIdentity,
   spacePath,
   isLoading,
@@ -35,11 +42,13 @@ export const InboxBody = ({
   const [searchString, setSearchString] = useState<string>('');
 
   const searchFilter = useCallback(
-    (inbox: ChatModelType) => {
+    (entry: InboxEntry) => {
       if (!searchString || searchString.trim() === '') return true;
-      const dm = inbox as ChatModelType;
-      const title = dm.metadata.title;
-      return title.toLowerCase().indexOf(searchString.toLowerCase()) === 0;
+      const title =
+        entry.kind === 'group'
+          ? `${entry.title} ${entry.channels.map((c) => c.metadata.title).join(' ')}`
+          : entry.chat.metadata.title || '';
+      return title.toLowerCase().includes(searchString.trim().toLowerCase());
     },
     [searchString]
   );
@@ -50,7 +59,20 @@ export const InboxBody = ({
     <Flex width="100%" height="100%" minWidth={0} flexDirection="column">
       <InboxBodyHeaderContainer isStandaloneChat={isStandaloneChat}>
         <Flex width={26}>
-          <Icon name="Messages" size={24} opacity={0.8} />
+          {openGroupTitle ? (
+            <Button.IconButton
+              className="realm-cursor-hover"
+              size={26}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseGroup();
+              }}
+            >
+              <Icon name="ArrowLeftLine" size={22} opacity={0.6} />
+            </Button.IconButton>
+          ) : (
+            <Icon name="Messages" size={24} opacity={0.8} />
+          )}
         </Flex>
         <Flex flex={1} pl={3} pr={2} alignItems="center">
           <TextInput
@@ -85,6 +107,13 @@ export const InboxBody = ({
           </Button.IconButton>
         </Flex>
       </InboxBodyHeaderContainer>
+      {openGroupTitle && (
+        <Flex px={isStandaloneChat ? 3 : 1} pb={1}>
+          <Text.Custom truncate fontWeight={600} fontSize={2} opacity={0.6}>
+            {openGroupTitle}
+          </Text.Custom>
+        </Flex>
+      )}
       {isLoading && isStandaloneChat && <InboxBodyLoadingHeader />}
       <InboxBodyList
         inboxes={filteredInboxes}
@@ -94,6 +123,7 @@ export const InboxBody = ({
         isEmpty={filteredInboxes.length === 0}
         isChatPinned={isChatPinned}
         onClickInbox={onClickInbox}
+        onClickGroup={onClickGroup}
       />
     </Flex>
   );

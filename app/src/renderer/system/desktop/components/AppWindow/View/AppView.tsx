@@ -88,7 +88,10 @@ const AppViewPresenter = ({ isResizing, isDragging, appWindow }: Props) => {
         appUrl = `${loggedInAccount.serverUrl}/apps/${appWindow.href?.glob.base}/?spaceId=${spacesStore.selected?.path}`;
       }
       if (appWindow.href?.site) {
-        appUrl = `${loggedInAccount.serverUrl}${appWindow.href?.site}?spaceId=${spacesStore.selected?.path}`;
+        // A site is served by its agent, which often matches the URL
+        // exactly; a query string there gave Telurphone, Glurff and the
+        // like a blank page. Open it at its own path.
+        appUrl = `${loggedInAccount.serverUrl}${appWindow.href?.site}`;
       }
 
       setAppUrl(appUrl);

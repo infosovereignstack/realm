@@ -153,6 +153,11 @@ const RoomPresenter = () => {
           {roomsStore.roomError}
         </Text.Custom>
       )}
+      {roomsStore.reconnecting === presentRoom.rid && (
+        <Text.Custom fontSize={2} mb={2} opacity={0.7}>
+          Connection dropped. Reconnecting…
+        </Text.Custom>
+      )}
       {listenUrl && (
         <Text.Custom fontSize={2} mb={2} opacity={0.7}>
           Listen link copied. It works for an hour.
@@ -187,7 +192,12 @@ const RoomPresenter = () => {
               }
               onClick={(evt) => {
                 evt.stopPropagation();
-                if (creator === loggedInAccount?.serverId) {
+                // A party line stays on trunk: Leave only leaves it, and
+                // deleting it is in the list's menu.
+                if (
+                  !presentRoom.sfu &&
+                  creator === loggedInAccount?.serverId
+                ) {
                   roomsStore.deleteRoom(rid);
                   roomsApp.setView('list');
                 } else {

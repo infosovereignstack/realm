@@ -193,7 +193,9 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             path,
             'space',
             {
-              title: `${groupTitle} · ${title}`,
+              title,
+              groupTitle,
+              groupImage: group?.meta?.image ?? '',
               creator: host,
               space: `/${flag}`,
               timestamp: '0',

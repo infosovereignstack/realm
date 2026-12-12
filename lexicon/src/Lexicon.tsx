@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { createGlobalStyle } from 'styled-components';
 
@@ -37,6 +37,8 @@ declare global {
 
 interface Props {
   selectedSpace: string;
+  // Drawn at the window's top left, beside the search bar.
+  headerLeft?: ReactNode;
   lexiconIPC: any;
   shipName: string;
   update: any;
@@ -44,6 +46,7 @@ interface Props {
 
 export const Lexicon = ({
   selectedSpace,
+  headerLeft,
   lexiconIPC,
   update,
   shipName,
@@ -317,7 +320,7 @@ export const Lexicon = ({
       <GlobalStyle />
       <BrowserRouter>
         <Routes>
-          <Route element={<Navigation selectedSpace={selectedSpace} />}>
+          <Route element={<Navigation selectedSpace={selectedSpace} headerLeft={headerLeft} />}>
             <Route path="/:ship/:group/:word" element={<WordPage />} />
             <Route path="/:ship/:group" element={<HomePage />} />
             <Route path="/dict/:word" element={<DictionaryPage />} />

@@ -15,6 +15,7 @@ const HomeButtonPresenter = () => {
 
   return (
     <BarStyle
+      data-realm-button
       justifyContent="center"
       width={40}
       animate={{ scale: 1 }}

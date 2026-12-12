@@ -21,7 +21,7 @@ const PillContainer = styled(Flex)`
 type StartRoomButtonState = 'start' | 'join' | 'leave';
 
 const buttonCopy: Record<StartRoomButtonState, string> = {
-  start: 'Start room',
+  start: 'Start party line',
   join: 'Join',
   leave: 'Leave',
 };

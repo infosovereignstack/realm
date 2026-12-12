@@ -31,8 +31,47 @@ export const sortByUpdatedAt = (a: ChatModelType, b: ChatModelType) => {
   );
 };
 
+export type ChatSort = 'activity' | 'alpha';
+export type ChatFilter = 'all' | 'dms' | 'groups';
+
+/** One row of the inbox: a direct chat, or a group holding its channels. */
+export type InboxEntry =
+  | { kind: 'chat'; key: string; chat: ChatModelType; activity: number }
+  | {
+      kind: 'group';
+      key: string;
+      space: string;
+      title: string;
+      image?: string;
+      channels: ChatModelType[];
+      latest: ChatModelType;
+      activity: number;
+    };
+
+export const chatActivity = (chat: ChatModelType) =>
+  chat.lastMessage?.createdAt || Number(chat.metadata.timestamp) || 0;
+
+const savedSetting = <T extends string>(key: string, allowed: T[], fallback: T) => {
+  try {
+    const value = localStorage.getItem(key) as T | null;
+    return value && allowed.includes(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 export const ChatStore = types
   .model('ChatStore', {
+    chatSort: types.optional(
+      types.enumeration<ChatSort>(['activity', 'alpha']),
+      () => savedSetting<ChatSort>('realm.chat.sort', ['activity', 'alpha'], 'activity')
+    ),
+    chatFilter: types.optional(
+      types.enumeration<ChatFilter>(['all', 'dms', 'groups']),
+      () => savedSetting<ChatFilter>('realm.chat.filter', ['all', 'dms', 'groups'], 'all')
+    ),
+    // The group whose channels the inbox is showing, by its space path.
+    openGroup: types.maybe(types.string),
     subroute: types.optional(
       types.enumeration<Subroutes>([
         'inbox',
@@ -59,6 +98,72 @@ export const ChatStore = types
       return Array.from(self.inbox.values()).map(
         (chat: ChatModelType) => chat.path
       );
+    },
+    /** The inbox as the chat settings arrange it: groups gather their channels. */
+    get inboxEntries(): InboxEntry[] {
+      const pinned = (path: string) => self.pinnedChats.includes(path);
+      const groups = new Map<string, ChatModelType[]>();
+      const entries: InboxEntry[] = [];
+      self.inbox.forEach((chat: ChatModelType) => {
+        const isGroup = chat.type === 'space';
+        if (self.chatFilter === 'dms' && isGroup) return;
+        if (self.chatFilter === 'groups' && !isGroup) return;
+        if (isGroup) {
+          const key = chat.metadata.space || chat.path;
+          groups.set(key, [...(groups.get(key) ?? []), chat]);
+        } else {
+          entries.push({
+            kind: 'chat',
+            key: chat.path,
+            chat,
+            activity: chatActivity(chat),
+          });
+        }
+      });
+      groups.forEach((channels, space) => {
+        const latest = channels.reduce((a, b) =>
+          chatActivity(b) > chatActivity(a) ? b : a
+        );
+        entries.push({
+          kind: 'group',
+          key: `group:${space}`,
+          space,
+          title: channels[0].metadata.groupTitle || space.slice(1),
+          image: channels[0].metadata.groupImage || undefined,
+          channels,
+          latest,
+          activity: chatActivity(latest),
+        });
+      });
+      const title = (e: InboxEntry) =>
+        (e.kind === 'group' ? e.title : e.chat.metadata.title || '').toLowerCase();
+      const isPinned = (e: InboxEntry) =>
+        e.kind === 'group'
+          ? e.channels.some((c) => pinned(c.path))
+          : pinned(e.chat.path);
+      return entries.sort((a, b) => {
+        if (isPinned(a) !== isPinned(b)) return isPinned(a) ? -1 : 1;
+        if (self.chatSort === 'alpha') return title(a).localeCompare(title(b));
+        return b.activity - a.activity;
+      });
+    },
+    /** The channels of the open group, as the chat settings sort them. */
+    get openGroupChannels(): ChatModelType[] {
+      if (!self.openGroup) return [];
+      return self.inbox
+        .filter(
+          (chat: ChatModelType) =>
+            chat.type === 'space' && (chat.metadata.space || chat.path) === self.openGroup
+        )
+        .sort((a: ChatModelType, b: ChatModelType) => {
+          const pa = self.pinnedChats.includes(a.path);
+          const pb = self.pinnedChats.includes(b.path);
+          if (pa !== pb) return pa ? -1 : 1;
+          if (self.chatSort === 'alpha') {
+            return (a.metadata.title || '').localeCompare(b.metadata.title || '');
+          }
+          return chatActivity(b) - chatActivity(a);
+        });
     },
     isChatPinned(path: string) {
       return !!self.pinnedChats.find((p) => path === p);
@@ -220,6 +325,17 @@ export const ChatStore = types
         console.error(error);
       }
     }),
+    setChatSort(sort: ChatSort) {
+      self.chatSort = sort;
+      localStorage.setItem('realm.chat.sort', sort);
+    },
+    setChatFilter(filter: ChatFilter) {
+      self.chatFilter = filter;
+      localStorage.setItem('realm.chat.filter', filter);
+    },
+    setOpenGroup(space: string | undefined) {
+      self.openGroup = space;
+    },
     setOpened() {
       self.isOpen = true;
     },

@@ -53,7 +53,7 @@ const RoomRowPresenter = ({
         ? [
             {
               id: `room-delete-${rid}`,
-              label: 'Delete Room',
+              label: 'Delete Party Line',
               onClick: (evt) => {
                 evt.stopPropagation();
                 rid && roomsStore.deleteRoom(rid);

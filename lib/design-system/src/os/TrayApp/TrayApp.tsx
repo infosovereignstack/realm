@@ -75,6 +75,11 @@ export const TrayApp = ({
         if (lightboxNode && lightboxNode.contains(event.target)) {
           return;
         }
+        // A click that swapped out its own element (opening a group in
+        // chat, say) leaves a target no longer in the page: not outside.
+        if (!event.target.isConnected) {
+          return;
+        }
         // If the app node does not contain the click event target, close it.
         const appNode = document.getElementById(`${id}-app`);
         if (appNode && !appNode.contains(event.target)) {

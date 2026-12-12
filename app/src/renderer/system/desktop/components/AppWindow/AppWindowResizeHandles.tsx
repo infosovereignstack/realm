@@ -42,7 +42,7 @@ export const AppWindowResizeHandles = ({
       drag
       key={`top-left-${topLeft.x.get()}-${topLeft.y.get()}`}
       zIndex={zIndex}
-      className="app-window-resize"
+      className="app-window-resize resize-nw"
       onDrag={onDragTopLeft}
       dragMomentum={false}
     />
@@ -50,7 +50,7 @@ export const AppWindowResizeHandles = ({
       drag
       key={`top-right-${topRight.x.get()}-${topRight.y.get()}`}
       zIndex={zIndex}
-      className="app-window-resize"
+      className="app-window-resize resize-ne"
       onDrag={onDragTopRight}
       dragMomentum={false}
     />
@@ -58,7 +58,7 @@ export const AppWindowResizeHandles = ({
       drag
       key={`bottom-left-${bottomLeft.x.get()}-${bottomLeft.y.get()}`}
       zIndex={zIndex}
-      className="app-window-resize"
+      className="app-window-resize resize-sw"
       onDrag={onDragBottomLeft}
       dragMomentum={false}
     />
@@ -66,7 +66,7 @@ export const AppWindowResizeHandles = ({
       drag
       key={`bottom-right-${bottomRight.x.get()}-${bottomRight.y.get()}`}
       zIndex={zIndex}
-      className="app-window-resize"
+      className="app-window-resize resize-se"
       onDrag={onDragBottomRight}
       dragMomentum={false}
     />

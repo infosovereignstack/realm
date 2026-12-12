@@ -116,6 +116,9 @@ export const ChatMetadataModel = types.model({
   timestamp: types.number,
   reactions: types.optional(types.boolean, true),
   space: types.maybe(types.string),
+  // For a group's chat channel: the group it belongs to.
+  groupTitle: types.maybe(types.string),
+  groupImage: types.maybe(types.string),
 });
 
 export type ChatMetadata = Instance<typeof ChatMetadataModel>;

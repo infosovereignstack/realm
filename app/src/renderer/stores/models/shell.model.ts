@@ -43,6 +43,19 @@ export const ShellModel = types
     multiplayerEnabled: types.optional(types.boolean, false),
     windows: types.map(AppWindowModel),
     nativeConfig: types.map(NativeAppConfig),
+    // What the Realm button opens: Landscape's tiles, or a start menu.
+    appLauncher: types.optional(
+      types.enumeration(['landscape', 'start']),
+      () => {
+        try {
+          return localStorage.getItem('realm.appLauncher') === 'start'
+            ? 'start'
+            : 'landscape';
+        } catch {
+          return 'landscape';
+        }
+      }
+    ),
   })
   .views((self) => ({
     get hasOpenWindow() {
@@ -120,6 +133,10 @@ export const ShellModel = types
     },
     setFullscreen(isFullscreen: boolean) {
       self.isFullscreen = isFullscreen;
+    },
+    setAppLauncher(launcher: 'landscape' | 'start') {
+      self.appLauncher = launcher;
+      localStorage.setItem('realm.appLauncher', launcher);
     },
     openHomePane() {
       self.homePaneOpen = true;

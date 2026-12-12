@@ -81,7 +81,9 @@ export const bootRealm = () => {
     lastWindowMetadata?.lastWindowBounds
   );
 
-  realmWindow.on('ready-to-show', () => {
+  // Once: every <webview> an app opens fires ready-to-show again, and
+  // re-applying the saved bounds then knocked Realm out of fullscreen.
+  realmWindow.once('ready-to-show', () => {
     if (realmService !== null && realmWindow !== null) {
       const lastWindowMetadata = realmService.getLastWindowMetadata();
       const isFullScreen = lastWindowMetadata.isFullscreen ?? true;

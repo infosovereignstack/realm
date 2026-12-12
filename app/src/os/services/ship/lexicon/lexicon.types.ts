@@ -84,7 +84,13 @@ export interface deleteRowUpdate {
   timestamp: number; //date
 }
 
-export type LexiconUpdateType = {
-  type: 'lexicon-update';
-  payload: addRowUpdate | updateRowUpdate | deleteRowUpdate;
-};
+export type LexiconUpdateType =
+  | {
+      type: 'lexicon-update';
+      payload:
+        | addRowUpdate
+        | updateRowUpdate
+        | deleteRowUpdate
+        | (addRowUpdate | updateRowUpdate | deleteRowUpdate)[];
+    }
+  | { type: 'lexicon-network'; payload: Record<number, string[]> };

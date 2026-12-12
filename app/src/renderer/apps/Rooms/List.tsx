@@ -59,7 +59,7 @@ const RoomsPresenter = () => {
         <Flex justifyContent="center" alignItems="center">
           <Icon opacity={0.8} name="Connect" size={24} mr={3} />
           <Text.Custom fontWeight={600} textTransform="uppercase" opacity={0.7}>
-            Rooms
+            Party Lines
           </Text.Custom>
         </Flex>
         <Button.TextButton
@@ -95,10 +95,10 @@ const RoomsPresenter = () => {
             gap={8}
           >
             <Text.Custom fontWeight={500} opacity={0.5}>
-              No rooms
+              No party lines
             </Text.Custom>
             <Text.Custom width="90%" textAlign="center" opacity={0.3}>
-              A room enables collaboration with other people.
+              A party line lets you talk with other people.
             </Text.Custom>
           </Flex>
         )}
@@ -136,7 +136,7 @@ const RoomsPresenter = () => {
         <Tooltip
           id="room-provider"
           placement="top"
-          content="This is your room provider."
+          content="This is your party line provider."
         >
           <ProviderSelector
             onClick={() => {

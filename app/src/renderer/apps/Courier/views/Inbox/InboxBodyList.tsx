@@ -1,18 +1,20 @@
 import { Flex, Text, WindowedList } from '@holium/design-system/general';
 
-import { ChatModelType } from 'renderer/stores/models/chat.model';
+import { InboxEntry } from 'renderer/stores/chat.store';
 
 import { InboxListContainer } from './InboxBody.styles';
+import { InboxGroupRow } from './InboxGroupRow';
 import { InboxRow } from './InboxRow';
 
 type Props = {
-  inboxes: ChatModelType[];
+  inboxes: InboxEntry[];
   spacePath: string | undefined;
   isEmpty: boolean;
   isStandaloneChat: boolean;
   accountIdentity: string | undefined;
   isChatPinned: (path: string) => boolean;
   onClickInbox: (path: string) => void;
+  onClickGroup: (space: string) => void;
 };
 
 export const InboxBodyList = ({
@@ -23,6 +25,7 @@ export const InboxBodyList = ({
   accountIdentity,
   isChatPinned,
   onClickInbox,
+  onClickGroup,
 }: Props) => {
   if (isEmpty) {
     return (
@@ -60,21 +63,28 @@ export const InboxBodyList = ({
           top: 400,
           bottom: 400,
         }}
-        itemContent={(index, inbox) => {
-          let lastIsPinned = false;
-          let nextIsPinned = false;
-          if (index > 0) {
-            const prevInbox = inboxes[index - 1];
-            if (isChatPinned(prevInbox.path)) {
-              lastIsPinned = true;
-            }
+        itemContent={(index, entry) => {
+          if (entry.kind === 'group') {
+            return (
+              <InboxGroupRow
+                key={entry.key}
+                space={entry.space}
+                title={entry.title}
+                image={entry.image}
+                channels={entry.channels}
+                latest={entry.latest}
+                activity={entry.activity}
+                onClick={onClickGroup}
+              />
+            );
           }
-          if (index < inboxes.length - 1) {
-            const nextInbox = inboxes[index + 1];
-            if (isChatPinned(nextInbox.path)) {
-              nextIsPinned = true;
-            }
-          }
+          const inbox = entry.chat;
+          const pinnedAt = (i: number) => {
+            const e = inboxes[i];
+            return !!e && e.kind === 'chat' && isChatPinned(e.chat.path);
+          };
+          const lastIsPinned = index > 0 && pinnedAt(index - 1);
+          const nextIsPinned = pinnedAt(index + 1);
 
           return (
             <InboxRow
