@@ -59,7 +59,18 @@ jobs:
           sudo apt-get install --no-install-recommends -y libopenjp2-tools
 
       - name: Install dependencies
-        run: yarn install --frozen-lockfile --network-timeout 600000
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Yarn 1 on Windows resolves a workspace's bin from the
+            # workspace link (node_modules/@holium/node_modules/...), so the
+            # workspaces' "preconstruct dev" postinstalls fail. Install
+            # without scripts and run the ones the build needs directly.
+            yarn install --frozen-lockfile --ignore-scripts --network-timeout 600000
+            node node_modules/esbuild/install.js
+            node node_modules/@preconstruct/cli/bin.js dev
+          else
+            yarn install --frozen-lockfile --network-timeout 600000
+          fi
 
       - name: Native modules for Electron
         working-directory: app/release/app
