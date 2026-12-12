@@ -11,6 +11,7 @@ import { useShipStore } from 'renderer/stores/ship.store';
 
 import { RoomsStoreProvider } from '../Rooms/store/RoomsStoreProvider';
 import { StandaloneChatBody } from './StandaloneChatBody';
+import { WindowResizeEdges } from './WindowResizeEdges';
 
 export const StandaloneChatPresenter = () => {
   const { loggedInAccount, theme, connectionStatus } = useAppState();
@@ -42,6 +43,7 @@ export const StandaloneChatPresenter = () => {
           />
         </Layer>
         <StandaloneChatBody />
+        <WindowResizeEdges />
       </ViewPort>
     </RoomsStoreProvider>
   );

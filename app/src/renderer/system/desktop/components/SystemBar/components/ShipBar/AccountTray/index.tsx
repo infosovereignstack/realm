@@ -15,7 +15,15 @@ type AccountTrayProps = {
 };
 
 const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
-  const { loggedInAccount } = useAppState();
+  const { loggedInAccount, shellStore, connectionStatus } = useAppState();
+  // With auto-reconnect on, the banner is hidden; this dot says the
+  // connection is down while Realm keeps trying.
+  const showReconnectDot =
+    shellStore.autoReconnect &&
+    shellStore.reconnectDot &&
+    ['disconnected', 'failed', 'stale', 'offline', 'no-internet'].includes(
+      connectionStatus
+    );
 
   return (
     <Flex gap={8} alignItems="center">
@@ -51,6 +59,27 @@ const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
               width={28}
             />
           </Flex>
+        )}
+        {showReconnectDot && (
+          <Box
+            title="Reconnecting to your ship…"
+            initial={{ opacity: 0, scale: 0.5 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.5 }}
+            transition={{ default: { duration: 0.2 } }}
+            style={{
+              position: 'absolute',
+              background: '#F08735',
+              border: '2px solid rgba(240, 135, 53, 0.3)',
+              borderRadius: '50%',
+              backgroundClip: 'padding-box',
+              WebkitBackgroundClip: 'padding-box',
+              right: -2,
+              top: -2,
+              height: 11,
+              width: 11,
+            }}
+          />
         )}
         {unreadCount > 0 && (
           <Box

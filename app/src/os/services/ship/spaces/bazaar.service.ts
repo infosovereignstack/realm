@@ -55,6 +55,32 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
     });
   }
 
+  /**
+   * Pages a ship serves without a desk in %docket, so bazaar never lists
+   * them. Tlon's Notes lives at /notes; "(Tlon)" tells it from Realm's own
+   * Notes.
+   */
+  private async _addSiteApps() {
+    const conduit = APIConnection.getInstance().conduit;
+    const res = await conduit.getPath('/notes/');
+    if (!res?.ok) return;
+    this.tables?.appCatalog.addSiteApp({
+      id: 'tlon-notes',
+      title: 'Notes (Tlon)',
+      href: { site: '/notes/' },
+      type: 'urbit',
+      config: { size: [10, 10], showTitlebar: true, titlebarBorder: true },
+      installStatus: 'installed',
+      color: '#7c6af7',
+      image: `${conduit.shipUrl}/notes/icon.svg`,
+      info: 'Notes from Tlon, served by your ship at /notes.',
+    });
+    this.sendUpdate({
+      type: 'initial',
+      payload: this.tables?.appCatalog.getCatalog(),
+    });
+  }
+
   reset(): void {
     super.removeHandlers();
     this.tables?.appCatalog.reset();
@@ -76,6 +102,9 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
             type: 'initial',
             payload: this.tables?.appCatalog.getCatalog(),
           });
+          this._addSiteApps().catch((e) =>
+            log.warn('bazaar: site apps', e)
+          );
           break;
         case 'app-install-update': {
           //  installed, uninstalled, started, etc.

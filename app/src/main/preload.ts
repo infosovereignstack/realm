@@ -53,6 +53,14 @@ const appPreload = {
   askForScreen: (): Promise<MediaAccessStatus> => {
     return ipcRenderer.invoke('ask-for-screen');
   },
+  getAppPermissions: (): Promise<
+    Record<string, { mic?: boolean; camera?: boolean }>
+  > => {
+    return ipcRenderer.invoke('get-app-permissions');
+  },
+  setAppPermission: (app: string, kind: 'mic' | 'camera', on: boolean) => {
+    return ipcRenderer.invoke('set-app-permission', app, kind, on);
+  },
   getMediaStatus: (): Promise<MediaAccess> => {
     return ipcRenderer.invoke('get-media-status');
   },
@@ -70,6 +78,16 @@ const appPreload = {
   },
   isStandaloneChat: (): Promise<boolean> => {
     return ipcRenderer.invoke('is-standalone-chat');
+  },
+  // Drag-resize this window from an in-page edge (see WindowResizeEdges).
+  startWindowResize: (edge: string) => {
+    ipcRenderer.send('window-resize-start', edge);
+  },
+  moveWindowResize: () => {
+    ipcRenderer.send('window-resize-move');
+  },
+  endWindowResize: () => {
+    ipcRenderer.send('window-resize-end');
   },
   enableIsolationMode: () => {
     return ipcRenderer.invoke('enable-isolation-mode');

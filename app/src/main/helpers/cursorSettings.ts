@@ -187,6 +187,22 @@ const showSystemCursorCss = `
   .app-window-resize.resize-sw:active {
     cursor: nesw-resize !important;
   }
+  .app-window-resize.resize-n,
+  .app-window-resize.resize-n:hover,
+  .app-window-resize.resize-n:active,
+  .app-window-resize.resize-s,
+  .app-window-resize.resize-s:hover,
+  .app-window-resize.resize-s:active {
+    cursor: ns-resize !important;
+  }
+  .app-window-resize.resize-e,
+  .app-window-resize.resize-e:hover,
+  .app-window-resize.resize-e:active,
+  .app-window-resize.resize-w,
+  .app-window-resize.resize-w:hover,
+  .app-window-resize.resize-w:active {
+    cursor: ew-resize !important;
+  }
 `;
 
 const hideSystemCursor = (webContents: Electron.WebContents) => {

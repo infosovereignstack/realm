@@ -56,6 +56,23 @@ export const ShellModel = types
         }
       }
     ),
+    // Reconnect to the ship on its own and keep the banner out of the way.
+    autoReconnect: types.optional(types.boolean, () => {
+      try {
+        return localStorage.getItem('realm.autoReconnect') === 'true';
+      } catch {
+        return false;
+      }
+    }),
+    // With autoReconnect: an orange dot on the @p in the taskbar while
+    // the connection is down.
+    reconnectDot: types.optional(types.boolean, () => {
+      try {
+        return localStorage.getItem('realm.reconnectDot') !== 'false';
+      } catch {
+        return true;
+      }
+    }),
   })
   .views((self) => ({
     get hasOpenWindow() {
@@ -137,6 +154,14 @@ export const ShellModel = types
     setAppLauncher(launcher: 'landscape' | 'start') {
       self.appLauncher = launcher;
       localStorage.setItem('realm.appLauncher', launcher);
+    },
+    setAutoReconnect(on: boolean) {
+      self.autoReconnect = on;
+      localStorage.setItem('realm.autoReconnect', String(on));
+    },
+    setReconnectDot(on: boolean) {
+      self.reconnectDot = on;
+      localStorage.setItem('realm.reconnectDot', String(on));
     },
     openHomePane() {
       self.homePaneOpen = true;

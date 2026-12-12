@@ -255,6 +255,26 @@ export class AppCatalogDB extends AbstractDataAccess<App, any> {
   // ---------- INSERTS -----------
   // ------------------------------
 
+  /**
+   * Add an app that is not a desk (a page an agent serves) to the catalog,
+   * and to the end of the home grid if it is not there yet.
+   */
+  public addSiteApp(app: any) {
+    if (!this.db?.open) return;
+    this._insertAppCatalog({ [app.id]: app });
+    const inGrid = this.db
+      .prepare('SELECT idx FROM app_grid WHERE appId = ?')
+      .get(app.id);
+    if (!inGrid) {
+      const row: any = this.db
+        .prepare('SELECT MAX(idx) AS last FROM app_grid')
+        .get();
+      this.db
+        .prepare('REPLACE INTO app_grid (idx, appId) VALUES (?, ?)')
+        .run((row?.last ?? -1) + 1, app.id);
+    }
+  }
+
   public insertAll(initial: any) {
     this._insertGrid(initial.grid);
     this._insertAppCatalog(initial.catalog);

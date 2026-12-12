@@ -17,6 +17,8 @@ import OnboardingService from './services/auth/onboarding.service';
 import { MigrationService } from './services/migration/migration.service';
 import { FileUploadParams, ShipService } from './services/ship/ship.service';
 
+const isLoginRedirect = (url: string) => url.includes('/~/login?redirect=');
+
 export class RealmService extends AbstractService<RealmUpdateTypes> {
   public services?: {
     auth: AuthService;
@@ -40,6 +42,10 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
     // this will catch a redirect when the window is first being launched
     app.on('web-contents-created', async (_e, webContents: WebContents) => {
       webContents.on('will-redirect', (e, url: string) => {
+        // Only the ship's login redirect (an expired cookie) is ours to
+        // handle; cancelling every redirect left Glurff, urSketch (which
+        // redirects to /play) and plain http->https links blank.
+        if (!isLoginRedirect(url)) return;
         e.preventDefault();
         this.onWillRedirect(url, webContents);
       });
@@ -53,6 +59,7 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
       });
       // this will catch redirects that occur in the spawned window content
       webContents.on('will-redirect', (e, url: string) => {
+        if (!isLoginRedirect(url)) return;
         e.preventDefault();
         this.onWillRedirect(url, webContents);
       });

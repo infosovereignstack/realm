@@ -1,4 +1,5 @@
-import { BrowserWindow, shell } from 'electron';
+import { BrowserWindow, screen, shell } from 'electron';
+import Store from 'electron-store';
 
 import { RealmService } from '../os/realm.service';
 import { BrowserHelper } from './helpers/browser';
@@ -109,7 +110,7 @@ export const createMouseOverlayWindow = (
     show: false,
     title: 'Mouse Overlay',
     parent: parentWindow,
-    ...parentWindow.getBounds(),
+    ...parentWindow.getContentBounds(),
     frame: false,
     movable: false,
     minimizable: false,
@@ -120,7 +121,10 @@ export const createMouseOverlayWindow = (
     hasShadow: false,
     skipTaskbar: true,
     transparent: true,
-    fullscreen: true,
+    // Not fullscreen: a fullscreen overlay ignores setBounds, so when Realm
+    // was windowed the cursor was drawn offset from the pointer. It follows
+    // the parent's content area instead (below).
+    fullscreen: false,
     titleBarStyle: 'hidden',
     acceptFirstMouse: true,
     roundedCorners: false,
@@ -145,6 +149,7 @@ export const createMouseOverlayWindow = (
   MouseEventsHelper.registerListeners(parentWindow, newMouseWindow);
 
   newMouseWindow.on('ready-to-show', () => {
+    newMouseWindow.setBounds(parentWindow.getContentBounds());
     newMouseWindow.show();
   });
 
@@ -160,7 +165,9 @@ export const createMouseOverlayWindow = (
     const newBounds = parentWindow.getBounds();
     const useSimpleFullScreen = parentWindow.isSimpleFullScreen();
 
-    newMouseWindow.setBounds(newBounds);
+    // Content bounds: cursor positions are measured from the page, below
+    // any native title bar.
+    newMouseWindow.setBounds(parentWindow.getContentBounds());
     parentWindow.webContents.send('set-dimensions', {
       width: newBounds.width,
       height: newBounds.height - (useSimpleFullScreen ? 40 : 0),
@@ -171,14 +178,61 @@ export const createMouseOverlayWindow = (
     const newBounds = parentWindow.getBounds();
     const useSimpleFullScreen = parentWindow.isSimpleFullScreen();
 
-    newMouseWindow.setBounds(newBounds);
+    // Content bounds: cursor positions are measured from the page, below
+    // any native title bar.
+    newMouseWindow.setBounds(parentWindow.getContentBounds());
     parentWindow.webContents.send('set-dimensions', {
       width: newBounds.width,
       height: newBounds.height - (useSimpleFullScreen ? 40 : 0),
     });
   });
 
+  const followParent = () => {
+    if (parentWindow.isDestroyed() || newMouseWindow.isDestroyed()) return;
+    newMouseWindow.setBounds(parentWindow.getContentBounds());
+  };
+  parentWindow.on('enter-full-screen', followParent);
+  parentWindow.on('leave-full-screen', followParent);
+  parentWindow.on('show', followParent);
+
   return newMouseWindow;
+};
+
+const windowStore = new Store();
+
+/**
+ * The chat window's saved place if it is still on a screen; otherwise half
+ * the screen it opens on, centred.
+ */
+const getStandaloneChatBounds = (): Electron.Rectangle => {
+  const saved = windowStore.get('standaloneChatBounds') as
+    | Electron.Rectangle
+    | undefined;
+  if (
+    saved &&
+    saved.width >= 320 &&
+    saved.height >= 240 &&
+    screen.getAllDisplays().some(({ workArea: a }) => {
+      const cx = saved.x + saved.width / 2;
+      const cy = saved.y + saved.height / 2;
+      return (
+        cx >= a.x && cx <= a.x + a.width && cy >= a.y && cy <= a.y + a.height
+      );
+    })
+  ) {
+    return saved;
+  }
+  const { workArea } = screen.getDisplayNearestPoint(
+    screen.getCursorScreenPoint()
+  );
+  const width = Math.round(workArea.width / 2);
+  const height = Math.round(workArea.height / 2);
+  return {
+    x: workArea.x + Math.round((workArea.width - width) / 2),
+    y: workArea.y + Math.round((workArea.height - height) / 2),
+    width,
+    height,
+  };
 };
 
 export const createStandaloneChatWindow = () => {
@@ -210,10 +264,33 @@ export const createStandaloneChatWindow = () => {
   newStandaloneChatWindow.on('ready-to-show', () => {
     if (!hasBeenExpanded(newStandaloneChatWindow)) {
       windowWindow(newStandaloneChatWindow, null);
+      newStandaloneChatWindow.setBounds(getStandaloneChatBounds());
     }
 
     newStandaloneChatWindow.show();
   });
+
+  // Remember where the chat window was put and how big it was.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const saveBounds = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (newStandaloneChatWindow.isDestroyed()) return;
+      if (
+        newStandaloneChatWindow.isFullScreen() ||
+        newStandaloneChatWindow.isSimpleFullScreen() ||
+        !hasBeenExpanded(newStandaloneChatWindow)
+      ) {
+        return;
+      }
+      windowStore.set(
+        'standaloneChatBounds',
+        newStandaloneChatWindow.getBounds()
+      );
+    }, 400);
+  };
+  newStandaloneChatWindow.on('resize', saveBounds);
+  newStandaloneChatWindow.on('move', saveBounds);
 
   // Open standalone URLs in the user's default browser.
   newStandaloneChatWindow.webContents.setWindowOpenHandler((edata) => {

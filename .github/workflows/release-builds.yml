@@ -1,0 +1,74 @@
+# Windows and Linux builds for every Realm release.
+#
+# The macOS dmg is built and attached on a Mac when the release is made
+# (gh release create vX.Y.Z Realm-X.Y.Z-arm64.dmg). Publishing the release
+# starts this workflow, which builds the Windows installer and the Linux
+# AppImage from the release's tag and attaches them to the same release.
+# Run it by hand (Actions > Release builds > Run workflow) to rebuild a tag.
+name: Release builds
+run-name: Windows and Linux builds for ${{ github.event.release.tag_name || inputs.tag }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, e.g. v0.0.5
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win --x64
+            files: app/release/build/*.exe
+          - os: ubuntu-latest
+            target: --linux --x64
+            files: app/release/build/*.AppImage
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get install --no-install-recommends -y libopenjp2-tools
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+
+      - name: Native modules for Electron
+        working-directory: app/release/app
+        run: |
+          yarn install --frozen-lockfile --network-timeout 600000
+          ../../node_modules/.bin/electron-rebuild --force --types prod,dev,optional --module-dir .
+
+      - name: Build
+        working-directory: app
+        run: |
+          npx ts-node ./.holium/scripts/clean.js dist
+          npm run build
+          npx electron-builder build ${{ matrix.target }} --publish never
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" ${{ matrix.files }} --clobber --repo "$GITHUB_REPOSITORY"

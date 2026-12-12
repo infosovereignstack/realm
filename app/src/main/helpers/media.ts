@@ -3,14 +3,82 @@ import {
   desktopCapturer,
   ipcMain,
   Menu,
+  session,
   systemPreferences,
 } from 'electron';
 import { download } from 'electron-dl';
+import Store from 'electron-store';
 
 import { MediaAccess, MediaAccessStatus } from '../../os/types';
 import { isMac, isWindows } from './env';
 
+/**
+ * Per-app microphone and camera choices, set in Settings > System >
+ * Permissions. An app is named by its URL: /apps/<desk>/... is <desk>, a
+ * page like /notes is "notes", and Realm's own window (Party Lines) is
+ * "realm". Anything not switched off is allowed.
+ */
+type AppPermissions = Record<string, { mic?: boolean; camera?: boolean }>;
+const permissionStore = new Store();
+const getAppPermissions = (): AppPermissions =>
+  (permissionStore.get('appPermissions') as AppPermissions) ?? {};
+
+export const appKeyForUrl = (url: string): string => {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'file:') return 'realm';
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'apps' && parts[1]) return parts[1];
+    return parts[0] ?? 'realm';
+  } catch {
+    return 'realm';
+  }
+};
+
+const allowed = (url: string, kinds: ('mic' | 'camera')[]) => {
+  const choice = getAppPermissions()[appKeyForUrl(url)] ?? {};
+  return kinds.every((k) => choice[k] !== false);
+};
+
+let permissionHandlersSet = false;
+const setPermissionHandlers = () => {
+  if (permissionHandlersSet) return;
+  permissionHandlersSet = true;
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (permission !== 'media') return callback(true);
+    const types = (details as Electron.MediaAccessPermissionRequest).mediaTypes ?? [];
+    const kinds: ('mic' | 'camera')[] = [];
+    if (types.includes('audio')) kinds.push('mic');
+    if (types.includes('video')) kinds.push('camera');
+    const url = details.requestingUrl || webContents.getURL();
+    callback(allowed(url, kinds.length ? kinds : ['mic']));
+  });
+  ses.setPermissionCheckHandler((_wc, permission, origin, details) => {
+    if (permission !== 'media') return true;
+    const type = (details as any)?.mediaType;
+    const url = (details as any)?.requestingUrl || origin;
+    if (type === 'video') return allowed(url, ['camera']);
+    if (type === 'audio') return allowed(url, ['mic']);
+    return true;
+  });
+};
+
 const registerListeners = (mainWindow: BrowserWindow) => {
+  setPermissionHandlers();
+  ipcMain.removeHandler('get-app-permissions');
+  ipcMain.removeHandler('set-app-permission');
+  ipcMain.handle('get-app-permissions', () => getAppPermissions());
+  ipcMain.handle(
+    'set-app-permission',
+    (_, app: string, kind: 'mic' | 'camera', on: boolean) => {
+      const all = getAppPermissions();
+      all[app] = { ...all[app], [kind]: on };
+      permissionStore.set('appPermissions', all);
+      return all;
+    }
+  );
+
   ipcMain.removeHandler('ask-for-mic');
   ipcMain.removeHandler('ask-for-camera');
   ipcMain.removeHandler('ask-for-screen');

@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { createGlobalStyle } from 'styled-components';
 
 import {
@@ -318,7 +318,7 @@ export const Lexicon = ({
       }}
     >
       <GlobalStyle />
-      <BrowserRouter>
+      <MemoryRouter initialEntries={[selectedSpace]}>
         <Routes>
           <Route element={<Navigation selectedSpace={selectedSpace} headerLeft={headerLeft} />}>
             <Route path="/:ship/:group/:word" element={<WordPage />} />
@@ -331,7 +331,7 @@ export const Lexicon = ({
           </Route>
         </Routes>
         {!appInit && <Navigate to={selectedSpace} />}
-      </BrowserRouter>
+      </MemoryRouter>
     </main>
   );
 };

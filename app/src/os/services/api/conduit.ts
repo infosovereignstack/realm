@@ -96,6 +96,15 @@ export class Conduit extends EventEmitter {
     });
   }
 
+  /** GET a path on the ship with our cookie; undefined if unreachable. */
+  async getPath(path: string): Promise<any> {
+    try {
+      return await this.safeFetch(`${this.url}${path}`, { method: 'GET' });
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * safeFetch - wrap the base fetch with an auto-retry attempt on 403 error
    *
