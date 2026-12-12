@@ -84,14 +84,20 @@ jobs:
           else
             yarn install --frozen-lockfile --network-timeout 600000
           fi
-          ../../node_modules/.bin/electron-rebuild --force --types prod,dev,optional --module-dir .
+          node ../../../node_modules/@electron/rebuild/lib/cli.js --force --types prod,dev,optional --module-dir .
 
       - name: Build
         working-directory: app
+        # Tools are run with node by path: on Windows, yarn's .bin shims in
+        # a workspace point at node_modules/@holium/node_modules/...
+        env:
+          NODE_ENV: production
+          TS_NODE_TRANSPILE_ONLY: 'true'
         run: |
-          npx ts-node ./.holium/scripts/clean.js dist
-          npm run build
-          npx electron-builder build ${{ matrix.target }} --publish never
+          node ../node_modules/ts-node/dist/bin.js ./.holium/scripts/clean.js dist
+          node ../node_modules/webpack/bin/webpack.js --config ./.holium/configs/webpack.config.main.prod.ts
+          node ../node_modules/webpack/bin/webpack.js --config ./.holium/configs/webpack.config.renderer.prod.ts
+          node ../node_modules/electron-builder/cli.js build ${{ matrix.target }} --publish never
 
       - name: Attach to the release
         env:
