@@ -90,11 +90,11 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
-  goose: {
-    id: 'goose',
-    title: 'Goose',
+  pet: {
+    id: 'pet',
+    title: 'Realm Pet',
     type: 'native',
-    color: '#86c5c9',
+    color: '#f3c9d6',
     native: {
       hideTitlebarBorder: true,
     },

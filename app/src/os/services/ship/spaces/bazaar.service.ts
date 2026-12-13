@@ -4,7 +4,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { pathToObj } from '../../../lib/path';
 import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
-import { gooseTile } from '../goose/goose.tile';
+import { petTile } from '../pet/pet.tile';
 import { BazaarUpdateType } from './bazaar.types';
 import { AppPublishersTable } from './tables/appPublishers.table';
 import { AppRecentsTable } from './tables/appRecents.table';
@@ -62,9 +62,9 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
    * it from its own Notes.
    */
   private async _addSiteApps() {
-    // Goose comes with Realm: its tile is there before %goose is installed,
-    // and offers to install it.
-    this.tables?.appCatalog.addSiteApp(gooseTile);
+    // Realm Pet comes with Realm: its tile is there even before %pet is
+    // installed (Realm installs it in the background, switched off).
+    this.tables?.appCatalog.addSiteApp(petTile);
     this.sendUpdate({
       type: 'initial',
       payload: this.tables?.appCatalog.getCatalog(),

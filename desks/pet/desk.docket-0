@@ -1,0 +1,10 @@
+:~
+    title+'Realm Pet'
+    info+'A pet for your Realm desktop. It brings you news and carries notes and game invites to your friends.'
+    color+0x86.c5c9
+    version+[0 1 0]
+    website+'https://github.com/infosovereignstack/realm'
+    license+'MIT'
+    base+'pet'
+    site+/pet
+==

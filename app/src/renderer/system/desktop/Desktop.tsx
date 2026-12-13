@@ -1,7 +1,7 @@
 import { Bottom, Fill, Layer } from 'react-spaces';
 import { observer } from 'mobx-react';
 
-import { DesktopGoose } from 'renderer/apps/Goose/DesktopGoose';
+import { DesktopPet } from 'renderer/apps/Pet/DesktopPet';
 import { useAppState } from 'renderer/stores/app.store';
 
 import { AppWindowManager } from './AppWindowManager';
@@ -42,7 +42,7 @@ const DesktopPresenter = () => {
           <SystemBar />
         </Bottom>
       </Layer>
-      <DesktopGoose />
+      <DesktopPet />
     </Fill>
   );
 };

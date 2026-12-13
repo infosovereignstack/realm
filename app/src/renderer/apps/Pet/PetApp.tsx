@@ -3,29 +3,44 @@ import { CSSProperties, useEffect, useState } from 'react';
 
 import { CheckBox, RadioGroup } from '@holium/design-system/inputs';
 
-import { GOOSE_SOURCE } from 'os/services/ship/goose/goose.constants';
-import type { GooseMischief } from 'os/services/ship/goose/goose.service';
+import { PET_SOURCE } from 'os/services/ship/pet/pet.constants';
+import type { PetMischief } from 'os/services/ship/pet/pet.service';
 
-import { GooseIPC } from 'renderer/stores/ipc';
+import { PetIPC } from 'renderer/stores/ipc';
 
-import { gooseStore } from './goose.store';
-import { GOOSE_CSS, GooseSprite } from './GooseSprite';
+import { KITTY_CSS, KittyPose, KittySprite } from './KittySprite';
+import { GAMES, petStore } from './pet.store';
 
 const COLORS = [
-  { label: 'Snow', value: '#f4f1e8' },
-  { label: 'Grey', value: '#b9b6ae' },
-  { label: 'Brown', value: '#a07a55' },
-  { label: 'Midnight', value: '#4a4f5c' },
-  { label: 'Gold', value: '#e8c15a' },
-  { label: 'Pink', value: '#f0b4c6' },
+  { label: 'Black', value: '#151515' },
+  { label: 'Grey', value: '#7d8088' },
+  { label: 'Orange', value: '#e0893c' },
+  { label: 'Cream', value: '#eadcc0' },
+  { label: 'White', value: '#f7f5f0' },
+  { label: 'Brown', value: '#6e4a33' },
 ];
 
-const MISCHIEF: Record<GooseMischief, string> = {
-  calm: 'Wanders, naps, brings your news. No pranks.',
+const MISCHIEF: Record<PetMischief, string> = {
+  calm: 'Naps a lot, loafs, purrs, and brings your news. Hardly any zoomies.',
   playful:
-    'Also chases your cursor, pecks the dock, and drags your notes onto the desktop.',
-  chaotic: 'All of that, often, at a run.',
+    'Also chases toy mice and your cursor, bats at the dock, and drags your notes onto the desktop.',
+  chaotic:
+    'All of that, often, at a run. Sometimes changes your fonts to Comic Sans.',
 };
+
+/** Click the kitty at the top of the window to see what it can do. */
+const SHOWCASE: KittyPose[] = [
+  'sit',
+  'stretch',
+  'loaf',
+  'sleep',
+  'purr',
+  'alarmed',
+  'crouch',
+  'walk',
+  'run',
+  'stand',
+];
 
 const section: CSSProperties = {
   background: 'rgba(var(--rlm-card-rgba))',
@@ -87,7 +102,7 @@ const normalizeShip = (raw: string) => {
 const isShip = (s: string) => /^~[a-z]{3,6}(-{1,2}[a-z]{6})*$/.test(s);
 
 const Hatch = observer(() => {
-  const installing = gooseStore.status === 'installing';
+  const installing = petStore.status === 'installing';
   return (
     <div
       style={{
@@ -99,57 +114,60 @@ const Hatch = observer(() => {
         textAlign: 'center',
       }}
     >
-      <GooseSprite color="#f4f1e8" pose={installing ? 'walk' : 'sit'} />
-      <h2 style={{ margin: 0 }}>Realm Goose</h2>
+      <style>{KITTY_CSS}</style>
+      <KittySprite color="#151515" pose={installing ? 'sleep' : 'sit'} />
+      <h2 style={{ margin: 0 }}>Realm Pet</h2>
       <p style={{ margin: 0, maxWidth: 380, lineHeight: 1.5, opacity: 0.8 }}>
-        A goose for your desktop. It brings you news, carries notes to your
-        friends, and gets up to a little mischief. Its settings live on your
-        ship, so it follows you to every computer.
+        A little kitty for your desktop. It naps, plays, brings you news, and
+        carries notes and game invites to your friends. Its settings live on
+        your ship, so it follows you to every computer.
       </p>
       {installing ? (
         <p style={{ margin: 0, opacity: 0.7 }}>
-          Hatching… installing %goose from {GOOSE_SOURCE}. This can take a few
-          minutes.
+          Getting Realm Pet from {PET_SOURCE}. This can take a few minutes.
         </p>
       ) : (
-        <button style={button} onClick={() => gooseStore.install()}>
-          Hatch your goose
+        <button style={button} onClick={() => petStore.install()}>
+          Get Realm Pet
         </button>
       )}
-      {gooseStore.error && (
+      {petStore.error && (
         <p style={{ margin: 0, color: 'rgba(var(--rlm-intent-alert-rgba))' }}>
-          {gooseStore.error}
+          {petStore.error}
         </p>
       )}
       <p style={{ margin: 0, fontSize: 12, opacity: 0.55 }}>
-        Installs the %goose desk from {GOOSE_SOURCE}.
+        Installs the %pet desk from {PET_SOURCE}.
       </p>
     </div>
   );
 });
 
-const GooseAppPresenter = () => {
-  const settings = gooseStore.settings;
-  const state = gooseStore.state;
+const PetAppPresenter = () => {
+  const settings = petStore.settings;
+  const state = petStore.state;
   const [name, setName] = useState(settings.name);
   const [to, setTo] = useState('');
   const [text, setText] = useState('');
   const [sendError, setSendError] = useState('');
+  const [inviteTo, setInviteTo] = useState('');
+  const [inviteMsg, setInviteMsg] = useState('');
+  const [showcase, setShowcase] = useState(-1);
 
   useEffect(() => {
-    if (gooseStore.status === 'unknown') gooseStore.refresh();
+    if (petStore.status === 'unknown') petStore.refresh();
   }, []);
 
   useEffect(() => setName(settings.name), [settings.name]);
 
   useEffect(() => {
-    if (gooseStore.replyTo) {
-      setTo(gooseStore.replyTo);
-      gooseStore.setReplyTo('');
+    if (petStore.replyTo) {
+      setTo(petStore.replyTo);
+      petStore.setReplyTo('');
     }
-  }, [gooseStore.replyTo]);
+  }, [petStore.replyTo]);
 
-  if (gooseStore.status !== 'ready') return <Hatch />;
+  if (petStore.status !== 'ready') return <Hatch />;
 
   const send = async () => {
     const ship = normalizeShip(to);
@@ -160,12 +178,34 @@ const GooseAppPresenter = () => {
     if (!text.trim()) return;
     setSendError('');
     try {
-      await GooseIPC.send(ship, text.trim());
+      await PetIPC.send(ship, { kind: 'note', text: text.trim(), game: '' });
       setText('');
     } catch (e) {
       setSendError('Your ship didn’t accept that note.');
     }
   };
+
+  const invite = async () => {
+    const ship = normalizeShip(inviteTo);
+    if (!isShip(ship)) {
+      setInviteMsg('That doesn’t look like an @p.');
+      return;
+    }
+    try {
+      await PetIPC.send(ship, {
+        kind: 'invite',
+        text: 'Let’s play urSketch!',
+        game: 'ursketch',
+      });
+      setInviteMsg(`${settings.name} is on the way to ${ship}.`);
+      setInviteTo('');
+    } catch (e) {
+      setInviteMsg('Your ship didn’t accept that invite.');
+    }
+  };
+
+  const pose: KittyPose =
+    showcase >= 0 ? SHOWCASE[showcase % SHOWCASE.length] : 'sit';
 
   return (
     <div
@@ -180,27 +220,35 @@ const GooseAppPresenter = () => {
         color: 'rgba(var(--rlm-text-rgba))',
       }}
     >
-      <style>{GOOSE_CSS}</style>
+      <style>{KITTY_CSS}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
         <div
-          style={{ cursor: 'pointer' }}
-          title="Honk"
-          onClick={() => gooseStore.requestHonk()}
+          style={{ cursor: 'pointer', flexShrink: 0 }}
+          title="Click to see what it can do"
+          onClick={() => setShowcase((i) => i + 1)}
         >
-          <GooseSprite color={settings.color} pose="stand" />
+          <KittySprite color={settings.color} pose={pose} />
         </div>
-        <div>
+        <div style={{ flex: 1 }}>
           <h2 style={{ margin: 0 }}>{settings.name}</h2>
           <div style={{ fontSize: 12, opacity: 0.6, marginTop: 4 }}>
             {settings.enabled
-              ? 'On your desktop. Click it to honk, drag it to move it, double-click to shoo it away.'
-              : 'Resting. Turn it on below.'}
+              ? 'On your desktop. Click it to pet it, drag it to pick it up, double-click to shoo it away.'
+              : 'Asleep in its basket. Turn it on below to let it out onto your desktop.'}
           </div>
+          {settings.enabled && (
+            <button
+              style={{ ...ghost, padding: '4px 10px', fontSize: 12, marginTop: 8 }}
+              onClick={() => petStore.callPet()}
+            >
+              Call {settings.name}
+            </button>
+          )}
         </div>
       </div>
 
       <div style={section}>
-        <h3 style={heading}>Your goose</h3>
+        <h3 style={heading}>Your pet</h3>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <span style={label}>Name</span>
           <input
@@ -211,7 +259,7 @@ const GooseAppPresenter = () => {
             onBlur={() =>
               name.trim() &&
               name !== settings.name &&
-              gooseStore.saveSettings({ name: name.trim() })
+              petStore.saveSettings({ name: name.trim() })
             }
             onKeyDown={(e) => {
               if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
@@ -219,13 +267,13 @@ const GooseAppPresenter = () => {
           />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <span style={label}>Feathers</span>
+          <span style={label}>Fur</span>
           <div style={{ display: 'flex', gap: 8 }}>
             {COLORS.map((c) => (
               <div
                 key={c.value}
                 title={c.label}
-                onClick={() => gooseStore.saveSettings({ color: c.value })}
+                onClick={() => petStore.saveSettings({ color: c.value })}
                 style={{
                   width: 28,
                   height: 28,
@@ -252,7 +300,7 @@ const GooseAppPresenter = () => {
             ]}
             selected={settings.mischief}
             onClick={(value) =>
-              gooseStore.saveSettings({ mischief: value as GooseMischief })
+              petStore.saveSettings({ mischief: value as PetMischief })
             }
           />
           <span style={{ fontSize: 12, opacity: 0.6 }}>
@@ -264,27 +312,31 @@ const GooseAppPresenter = () => {
       <div style={section}>
         <h3 style={heading}>On your desktop</h3>
         <CheckBox
-          label="Show my goose on the desktop."
+          label="Show my pet on the desktop."
           isChecked={settings.enabled}
-          onChange={() => gooseStore.saveSettings({ enabled: !settings.enabled })}
+          onChange={() => petStore.saveSettings({ enabled: !settings.enabled })}
         />
         <CheckBox
           label="Keep it out of the way during calls and full-screen apps."
           isChecked={settings.quiet}
-          onChange={() => gooseStore.saveSettings({ quiet: !settings.quiet })}
+          onChange={() => petStore.saveSettings({ quiet: !settings.quiet })}
         />
         <CheckBox
-          label="Let other geese bring me notes."
-          isChecked={settings.notes}
-          onChange={() => gooseStore.saveSettings({ notes: !settings.notes })}
+          label="Let friends’ pets visit me with notes, invites and messages."
+          isChecked={settings.visits}
+          onChange={() => petStore.saveSettings({ visits: !settings.visits })}
         />
+        <span style={{ fontSize: 12, opacity: 0.6 }}>
+          When your pet is out and you message a friend who has Realm open,
+          your pet runs over to tell them, as long as they haven’t read it yet.
+        </span>
       </div>
 
       <div style={section}>
         <h3 style={heading}>Send a note</h3>
         <span style={{ fontSize: 12, opacity: 0.6, marginTop: -6 }}>
-          Your goose carries it to a friend’s Realm desktop. They need Realm
-          Goose too.
+          Your pet carries it to a friend’s Realm desktop. They need Realm Pet
+          too.
         </span>
         <input
           style={input}
@@ -294,7 +346,7 @@ const GooseAppPresenter = () => {
         />
         <textarea
           style={{ ...input, minHeight: 80, resize: 'vertical' }}
-          placeholder="Honk."
+          placeholder="Mrrp."
           maxLength={500}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -318,7 +370,7 @@ const GooseAppPresenter = () => {
               <span style={{ ...label, flex: 1 }}>Sent</span>
               <button
                 style={{ ...ghost, padding: '4px 8px', fontSize: 11 }}
-                onClick={() => GooseIPC.clearSent()}
+                onClick={() => PetIPC.clearSent()}
               >
                 Clear
               </button>
@@ -327,7 +379,7 @@ const GooseAppPresenter = () => {
               <div key={o.id} style={{ fontSize: 12, display: 'flex', gap: 8 }}>
                 <span style={{ fontWeight: 600 }}>{o.to}</span>
                 <span style={{ flex: 1, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {o.text}
+                  {o.kind === 'invite' ? `Invite: ${GAMES[o.game] ?? o.game}` : o.text}
                 </span>
                 <span
                   style={{
@@ -339,7 +391,7 @@ const GooseAppPresenter = () => {
                   }}
                   title={
                     o.status === 'failed'
-                      ? 'Their goose refused it: they may not have Realm Goose, have notes turned off, or have too many unread notes from you.'
+                      ? 'Their pet refused it: they may not have Realm Pet, have visits turned off, or have too many unread notes from you.'
                       : o.status === 'sending'
                       ? 'Waiting for their ship to answer.'
                       : undefined
@@ -358,7 +410,32 @@ const GooseAppPresenter = () => {
       </div>
 
       <div style={section}>
-        <h3 style={heading}>Notes from other geese</h3>
+        <h3 style={heading}>Invite a friend to play</h3>
+        <span style={{ fontSize: 12, opacity: 0.6, marginTop: -6 }}>
+          Your pet shows up on their desktop with a link to play{' '}
+          {GAMES.ursketch}.
+        </span>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            style={input}
+            placeholder="~sampel-palnet"
+            value={inviteTo}
+            onChange={(e) => setInviteTo(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && inviteTo && invite()}
+          />
+          <button
+            style={{ ...button, whiteSpace: 'nowrap', opacity: inviteTo ? 1 : 0.5 }}
+            disabled={!inviteTo}
+            onClick={invite}
+          >
+            Invite to {GAMES.ursketch}
+          </button>
+        </div>
+        {inviteMsg && <span style={{ fontSize: 12, opacity: 0.7 }}>{inviteMsg}</span>}
+      </div>
+
+      <div style={section}>
+        <h3 style={heading}>From friends’ pets</h3>
         {!state?.inbox.length && (
           <span style={{ fontSize: 12, opacity: 0.6 }}>None yet.</span>
         )}
@@ -374,7 +451,10 @@ const GooseAppPresenter = () => {
             }}
           >
             <div style={{ display: 'flex', gap: 8, fontSize: 12 }}>
-              <b style={{ flex: 1 }}>{n.from}</b>
+              <b style={{ flex: 1 }}>
+                {n.from}
+                {n.kind === 'invite' ? ` invites you to play ${GAMES[n.game] ?? n.game}` : ''}
+              </b>
               <span style={{ opacity: 0.6 }}>{ago(n.sent)}</span>
             </div>
             <div style={{ fontSize: 13, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
@@ -383,7 +463,7 @@ const GooseAppPresenter = () => {
             <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
               <button
                 style={{ ...ghost, padding: '4px 10px', fontSize: 12 }}
-                onClick={() => gooseStore.dismissNote(n.id)}
+                onClick={() => petStore.dismissNote(n.id)}
               >
                 Delete
               </button>
@@ -401,4 +481,4 @@ const GooseAppPresenter = () => {
   );
 };
 
-export const GooseApp = observer(GooseAppPresenter);
+export const PetApp = observer(PetAppPresenter);

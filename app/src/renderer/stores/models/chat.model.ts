@@ -341,6 +341,12 @@ export const Chat = types
         self.lastUpdatedAt = new Date().getTime();
         self.replyingMsg = null;
         yield ChatIPC.sendMessage(path, fragments);
+        // Realm Pet may run over to tell the others (apps/Pet/pet.store.ts)
+        window.dispatchEvent(
+          new CustomEvent('realm-chat-sent', {
+            detail: { path, peers: self.peers.map((p) => p.ship) },
+          })
+        );
       } catch (error) {
         console.error(error);
       }

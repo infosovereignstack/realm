@@ -15,7 +15,7 @@ import { spacesPreload } from 'os/services/ship/spaces/spaces.service';
 import { appPublishersDBPreload } from 'os/services/ship/spaces/tables/appPublishers.table';
 import { appRecentsPreload } from 'os/services/ship/spaces/tables/appRecents.table';
 import { trovePreload } from 'os/services/ship/trove/trove.service';
-import { goosePreload } from 'os/services/ship/goose/goose.service';
+import { petPreload } from 'os/services/ship/pet/pet.service';
 import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 import { walletPreload } from 'os/services/ship/wallet/wallet.service';
 
@@ -39,7 +39,7 @@ declare global {
     lexiconService: typeof lexiconPreload;
     troveService: typeof trovePreload;
     trunkService: typeof trunkPreload;
-    gooseService: typeof goosePreload;
+    petService: typeof petPreload;
     notifService: typeof notifPreload;
     friendDb: typeof friendsPreload;
     realm: typeof realmPreload;

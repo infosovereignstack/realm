@@ -4,7 +4,7 @@ import { cleanNounColor } from '../../../../lib/color';
 import AbstractDataAccess, {
   DataAccessContructorParams,
 } from '../../../abstract.db';
-import { gooseTile, GOOSE_APP_ID } from '../../goose/goose.tile';
+import { petTile, PET_APP_ID } from '../../pet/pet.tile';
 import { spaceDockQuery, spaceStallQuery } from '../spaces.query';
 
 export interface App {
@@ -324,9 +324,9 @@ export class AppCatalogDB extends AbstractDataAccess<App, any> {
     );
     const insertMany = this.db.transaction((catalog: any) => {
       Object.entries<any>(catalog).forEach(([key, entry]) => {
-        // the %goose desk's docket tile becomes Realm's native Goose tile
+        // the %pet desk's docket tile becomes Realm's native Realm Pet tile
         const app =
-          key === GOOSE_APP_ID || entry?.id === GOOSE_APP_ID ? gooseTile : entry;
+          key === PET_APP_ID || entry?.id === PET_APP_ID ? petTile : entry;
         const { type } = app;
         let installStatus = app.installStatus || 'uninstalled';
         if (type === 'native') {

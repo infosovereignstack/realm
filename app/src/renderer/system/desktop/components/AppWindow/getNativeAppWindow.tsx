@@ -3,7 +3,7 @@ import {
   BrowserToolbar,
   BrowserToolbarProps,
 } from 'renderer/apps/Browser/Toolbar/BrowserToolbar';
-import { GooseApp } from 'renderer/apps/Goose/GooseApp';
+import { PetApp } from 'renderer/apps/Pet/PetApp';
 import { LexiconApp } from 'renderer/apps/Lexicon/LexiconApp';
 import { Notes } from 'renderer/apps/Notes/Notes';
 import { SystemApp } from 'renderer/apps/System';
@@ -15,7 +15,7 @@ export enum NativeAppId {
   Notes = 'os-notes',
   Lexicon = 'os-lexicon',
   Trove = 'os-trove',
-  Goose = 'goose',
+  Pet = 'pet',
 }
 
 export const getNativeAppWindow = {
@@ -41,8 +41,8 @@ export const getNativeAppWindow = {
     titlebar: null,
     view: () => <Notes />,
   },
-  goose: {
+  pet: {
     titlebar: null,
-    view: () => <GooseApp />,
+    view: () => <PetApp />,
   },
 };

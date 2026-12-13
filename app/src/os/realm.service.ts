@@ -381,7 +381,16 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
 
         this.services?.ship?.updateCookie(cookie);
         log.info('realm.service.ts', 'reloading after cookie refresh');
-        webContents.reload();
+        // A webview whose very first load hit the login page has nothing
+        // to reload: send it where it was going.
+        const current = webContents.getURL();
+        if (!current || current.includes('/~/login')) {
+          webContents.loadURL(`${credentials.url}${appPath}/`).catch(() => {
+            // a redirect of its own (urSketch's /play) rejects but loads
+          });
+        } else {
+          webContents.reload();
+        }
         // webContents.loadURL(url, {
         //   extraHeaders: `Cookie: ${cookie}`,
         // });
