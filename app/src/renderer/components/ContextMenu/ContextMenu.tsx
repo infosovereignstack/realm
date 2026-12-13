@@ -54,6 +54,9 @@ export const ContextMenu = () => {
   let currentElement = originatingElement;
   while (!foundLast) {
     allIds.push(currentElement.id);
+    // An app window is the edge: the desktop's options (Change wallpaper,
+    // ...) are for the desktop, not for what is inside a window.
+    if (currentElement.id?.startsWith('app-window-')) break;
     if (currentElement.parentElement) {
       currentElement = currentElement.parentElement;
     } else {

@@ -28,6 +28,22 @@ import {
   NotesService_Subscribe_Payload,
 } from './notes.service.types';
 
+export type TlonNotebook = {
+  flag: string;
+  host: string;
+  title: string;
+  updatedAt: number;
+};
+
+export type TlonNote = {
+  id: string;
+  flag: string;
+  title: string;
+  body: string;
+  author: string;
+  updatedAt: number;
+};
+
 export enum NOTES_BEDROCK_TYPES {
   NOTES = '/notes/0vfi9t9.n4gau.tovrh.ana0d.1lndd',
   NOTES_EDITS = '/notes-edits/0v4.gbp6o.4u8st.6qo1f.ll1q5.65q0j',
@@ -348,6 +364,45 @@ export class NotesService extends AbstractService<NotesService_IPCUpdate> {
     });
 
     return Boolean(response);
+  }
+
+  // ---- Tlon Notes (the ship's /notes app, "Notebooks" in Realm) ----
+  // Read-only here: Realm lists the notebooks and shows their notes;
+  // editing stays in Notebooks.
+
+  /** The notebooks this ship hosts or has joined. */
+  async getTlonNotebooks(): Promise<TlonNotebook[]> {
+    const conduit = APIConnection.getInstance().conduit;
+    const list = await conduit
+      .scry({ app: 'notes', path: '/v0/notebooks' })
+      .catch(() => undefined);
+    if (!Array.isArray(list)) return [];
+    return list.map((nb: any) => ({
+      flag: `${nb.host}/${nb.flagName}`,
+      host: nb.host,
+      title: nb.notebook?.title ?? nb.flagName,
+      updatedAt: Number(nb.notebook?.updatedAt ?? 0) * 1000,
+    }));
+  }
+
+  /** The notes in one notebook, newest first. */
+  async getTlonNotes(flag: string): Promise<TlonNote[]> {
+    if (!/^~[a-z-]+\/[a-z0-9-]+$/.test(flag)) return [];
+    const conduit = APIConnection.getInstance().conduit;
+    const list = await conduit
+      .scry({ app: 'notes', path: `/v0/notes/${flag}` })
+      .catch(() => undefined);
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((n: any) => ({
+        id: `${flag}/${n.id}`,
+        flag,
+        title: n.title || 'Untitled',
+        body: n.bodyMd ?? '',
+        author: n.updatedBy ?? n.createdBy ?? '',
+        updatedAt: Number(n.updatedAt ?? n.createdAt ?? 0) * 1000,
+      }))
+      .sort((a: TlonNote, b: TlonNote) => b.updatedAt - a.updatedAt);
   }
 
   subscribe({ space: spacePath }: NotesService_Subscribe_Payload) {

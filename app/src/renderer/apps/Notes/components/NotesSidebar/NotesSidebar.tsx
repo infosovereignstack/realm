@@ -12,6 +12,7 @@ import { useAppState } from 'renderer/stores/app.store';
 import { useShipStore } from 'renderer/stores/ship.store';
 
 import { NoteRow } from '../NoteRow/NoteRow';
+import { TlonNotebooks } from '../TlonNotebooks/TlonNotebooks';
 import {
   NoNotesYet,
   NotesSectionDivider,
@@ -277,6 +278,7 @@ const NotesSidebarPresenter = () => {
                 )}
               </NotesSidebarSectionList>
             </NotesSidebarSection>
+            <TlonNotebooks />
           </>
         )}
       </NotesSidebarSectionsContainer>

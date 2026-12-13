@@ -4,6 +4,7 @@ import { useShipStore } from 'renderer/stores/ship.store';
 
 import { Editor } from '../Editor/Editor';
 import { NoteHeader } from '../NoteHeader/NoteHeader';
+import { TlonNoteView } from '../TlonNotebooks/TlonNoteView';
 import { NoteViewCard, NoteViewContainer } from './NoteView.styles';
 
 const NoteViewPresenter = () => {
@@ -19,6 +20,7 @@ const NoteViewPresenter = () => {
           <Editor />
         </NoteViewCard>
       )}
+      {!selectedNoteId && <TlonNoteView />}
     </NoteViewContainer>
   );
 };
