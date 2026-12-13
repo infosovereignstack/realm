@@ -6,6 +6,7 @@ import { installTrunkBridge } from '../os/services/ship/trunk/trunk.bridge';
 import { AppUpdater } from './AppUpdater';
 import { setRealmCursor } from './helpers/cursorSettings';
 import { isMac, isMacWithCameraNotch } from './helpers/env';
+import { loadIris } from './helpers/iris';
 import { windowWindow } from './helpers/fullscreen';
 import { MenuBuilder } from './menu';
 import { getAssetPath } from './util';
@@ -183,6 +184,8 @@ app
   .whenReady()
   .then(() => {
     installTrunkBridge();
+    // the wallet: Iris, in the session Urbit apps use
+    loadIris();
     updater = new AppUpdater();
     updater.checkingForUpdates = true;
     updater.checkForUpdates().then(() => {

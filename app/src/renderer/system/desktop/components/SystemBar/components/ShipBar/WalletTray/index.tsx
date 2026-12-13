@@ -5,11 +5,14 @@ import { Icon } from '@holium/design-system/general';
 import { BarButton } from '@holium/design-system/os';
 
 import { useTrayApps } from 'renderer/apps/store';
+import { IRIS_TRAY, walletProvider } from 'renderer/apps/Wallet/walletProvider';
 import { calculateAnchorPoint } from 'renderer/lib/position';
 
 const position = 'top-left';
 const anchorOffset = { x: 4, y: 24 };
-const dimensions = { height: 620, width: 340 };
+// The Ethereum wallet's tray was 340 x 620.
+const dimensions = () =>
+  walletProvider() === 'iris' ? IRIS_TRAY : { height: 620, width: 340 };
 
 export const WalletTrayPresenter: FC = () => {
   const { activeApp, setActiveApp, setTrayAppCoords, setTrayAppDimensions } =
@@ -26,13 +29,13 @@ export const WalletTrayPresenter: FC = () => {
         evt,
         anchorOffset,
         position,
-        dimensions
+        dimensions()
       );
       setTrayAppCoords({
         left,
         bottom,
       });
-      setTrayAppDimensions(dimensions);
+      setTrayAppDimensions(dimensions());
       setActiveApp('wallet-tray');
     },
     [activeApp, setActiveApp, setTrayAppCoords, setTrayAppDimensions]

@@ -6,6 +6,8 @@ import { RoomApp } from 'renderer/apps/Rooms';
 import { SpacesTrayApp } from 'renderer/apps/Spaces';
 import { trayStore } from 'renderer/apps/store';
 import { Wallet } from 'renderer/apps/Wallet/Wallet';
+import { IrisWallet } from 'renderer/apps/Wallet/IrisWallet';
+import { IRIS_TRAY, walletProvider } from 'renderer/apps/Wallet/walletProvider';
 import { calculateAnchorPoint } from 'renderer/lib/position';
 
 export type TrayAppKey =
@@ -54,10 +56,7 @@ export const defaultTrayDimensions: Record<
     width: 390,
     height: 600,
   },
-  'wallet-tray': {
-    width: 330,
-    height: 600,
-  },
+  'wallet-tray': IRIS_TRAY,
 };
 
 export const trayAppRenderers: TrayAppRenderers = {
@@ -117,7 +116,8 @@ export const trayAppRenderers: TrayAppRenderers = {
     },
   },
   'wallet-tray': {
-    component: () => <Wallet />,
+    component: () =>
+      walletProvider() === 'iris' ? <IrisWallet /> : <Wallet />,
     dimensions: defaultTrayDimensions['wallet-tray'],
   },
 };

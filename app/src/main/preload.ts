@@ -39,6 +39,9 @@ const appPreload = {
   downloadUrlAsFile: (url: string) =>
     ipcRenderer.send('download-url-as-file', { url }),
   /* Senders */
+  /** Iris Wallet's extension id and popup page, or null if it didn't load. */
+  irisInfo: (): Promise<{ id: string; popup: string } | null> =>
+    ipcRenderer.invoke('iris:info'),
   openApp: (app: any, partition: string) => {
     return ipcRenderer.invoke('open-app', app, partition);
   },
