@@ -6,7 +6,7 @@ import {
   shell,
 } from 'electron';
 
-import { AppUpdater } from './AppUpdater';
+import { checkForUpdates } from './AppUpdater';
 import { toggleFullScreen } from './helpers/fullscreen';
 
 interface DarwinMenuItemConstructorOptions extends MenuItemConstructorOptions {
@@ -81,13 +81,7 @@ export class MenuBuilder {
         {
           label: 'Check for Updates',
           accelerator: 'Command+U',
-          click: () => {
-            const appUpdater = new AppUpdater();
-            appUpdater.checkingForUpdates = true;
-            appUpdater
-              .checkForUpdates(this.mainWindow, true)
-              .then(() => (appUpdater.checkingForUpdates = false));
-          },
+          click: () => checkForUpdates(this.mainWindow),
         },
         { type: 'separator' },
         {

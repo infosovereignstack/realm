@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { ProgressInfo, UpdateInfo } from 'electron-updater';
 
 import { Button, Flex, ProgressBar, Text } from '@holium/design-system/general';
-import { getSupportMailTo, SUPPORT_EMAIL_ADDRESS } from '@holium/shared';
 
 import { StandAloneMouse } from '../mouse/StandAloneMouse';
 import { HoliumLogo } from './holium-logo';
@@ -232,12 +231,20 @@ const AppUpdateError = (props: AppUpdateErrorProps) => {
           color="accent"
           fontSize={1}
           variant="hint"
-          href={getSupportMailTo(window.ship, 'REALM UPDATER issue')}
+          href="https://github.com/infosovereignstack/realm-releases/releases"
           rel="noreferrer"
           target="_blank"
         >
-          Email {SUPPORT_EMAIL_ADDRESS}
+          Download Realm instead
         </Text.Anchor>
+        <Button.Secondary
+          mt={2}
+          height={26}
+          px="8px"
+          onClick={() => window.autoUpdate.cancelUpdates()}
+        >
+          Close
+        </Button.Secondary>
       </Flex>
     </Flex>
   );
@@ -331,6 +338,13 @@ window.autoUpdate.listen((_: any, message: any) => {
     //   break;
     case 'update-not-available':
       view = <UpdateNotAvailable />;
+      break;
+    case 'installing-updates':
+      view = (
+        <Text.Custom pt={34} fontWeight={300} opacity={0.5}>
+          Installing... Realm will reopen.
+        </Text.Custom>
+      );
       break;
     case 'error':
       view = <AppUpdateError error={message.error} />;

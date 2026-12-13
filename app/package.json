@@ -165,12 +165,20 @@
       "package.json"
     ],
     "mac": {
-      "target": {
-        "target": "dmg",
-        "arch": [
-          "arm64"
-        ]
-      },
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
       "hardenedRuntime": false,
       "entitlements": "assets/entitlements.mac.plist",
       "entitlementsInherit": "assets/entitlements.mac.plist",
@@ -234,7 +242,13 @@
       }
     ],
     "npmRebuild": false,
-    "buildDependenciesFromSource": false
+    "buildDependenciesFromSource": false,
+    "publish": {
+      "provider": "github",
+      "owner": "infosovereignstack",
+      "repo": "realm-releases",
+      "releaseType": "release"
+    }
   },
   "repository": {
     "type": "git",

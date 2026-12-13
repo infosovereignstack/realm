@@ -31,10 +31,10 @@ jobs:
         include:
           - os: windows-latest
             target: --win --x64
-            files: app/release/build/*.exe
+            files: app/release/build/*.exe app/release/build/*.exe.blockmap app/release/build/latest.yml
           - os: ubuntu-latest
             target: --linux --x64
-            files: app/release/build/*.AppImage
+            files: app/release/build/*.AppImage app/release/build/latest-linux.yml
     runs-on: ${{ matrix.os }}
     defaults:
       run:

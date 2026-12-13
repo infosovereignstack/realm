@@ -3,7 +3,7 @@ import Store from 'electron-store';
 
 import { RealmService } from '../os/realm.service';
 import { installTrunkBridge } from '../os/services/ship/trunk/trunk.bridge';
-import { AppUpdater } from './AppUpdater';
+import { checkForUpdates } from './AppUpdater';
 import { setRealmCursor } from './helpers/cursorSettings';
 import { isMac, isMacWithCameraNotch } from './helpers/env';
 import { loadIris } from './helpers/iris';
@@ -20,7 +20,6 @@ import './logging';
 
 const store = new Store();
 
-let updater: AppUpdater;
 let menuBuilder: MenuBuilder | null;
 let realmService: RealmService | null;
 export const getRealmService = () => realmService;
@@ -186,18 +185,17 @@ app
     installTrunkBridge();
     // the wallet: Iris, in the session Urbit apps use
     loadIris();
-    updater = new AppUpdater();
-    updater.checkingForUpdates = true;
-    updater.checkForUpdates().then(() => {
-      updater.checkingForUpdates = false;
-
-      // Boot whatever the user last used.
-      if (store.get('isStandaloneChat')) {
-        bootStandaloneChat();
-      } else {
-        bootRealm();
-      }
-    });
+    // Boot whatever the user last used.
+    if (store.get('isStandaloneChat')) {
+      bootStandaloneChat();
+    } else {
+      bootRealm();
+    }
+    // then look for a new version, saying nothing unless there is one
+    setTimeout(
+      () => checkForUpdates(realmWindow ?? null, 'quiet'),
+      5000
+    );
 
     app.on('before-quit', () => {
       if (realmWindow?.isSimpleFullScreen() || realmWindow?.isFullScreen()) {

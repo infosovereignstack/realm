@@ -39,6 +39,11 @@ const appPreload = {
   downloadUrlAsFile: (url: string) =>
     ipcRenderer.send('download-url-as-file', { url }),
   /* Senders */
+  /** Realm's version, e.g. 0.0.12 */
+  version: (): Promise<string> => ipcRenderer.invoke('app:version'),
+  /** Look for a new version of Realm and offer it (see main/AppUpdater.ts). */
+  checkForUpdates: (): Promise<void> =>
+    ipcRenderer.invoke('app:check-for-updates'),
   /** Iris Wallet's extension id and popup page, or null if it didn't load. */
   irisInfo: (): Promise<{ id: string; popup: string } | null> =>
     ipcRenderer.invoke('iris:info'),

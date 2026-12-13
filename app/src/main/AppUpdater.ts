@@ -1,236 +1,107 @@
-/*****
+/**
+ * Realm's updater. New versions are published to the public repo
+ * infosovereignstack/realm-releases (scripts/publish-release.sh); Realm's
+ * source stays private.
  *
- * NOTE: nearly impossible to test in development mode. see here:
- *   https://github.com/electron-userland/electron-builder/issues/1505
+ * Realm looks for a new version quietly at startup, and when asked
+ * (Realm menu > Check for Updates, or Settings > About). It never updates
+ * without asking: when there is a new version, the update window offers it.
  *
- *****************/
+ * Windows and Linux update through electron-updater. macOS can't: its
+ * updater only accepts an update signed with the same Apple Developer ID,
+ * and Realm's Mac builds are ad-hoc signed. So on a Mac, Realm downloads
+ * the new version's zip itself, checks it against the published SHA-512,
+ * unpacks it next to the running app, and after quitting a small script
+ * puts it in place and reopens Realm (see installMac).
+ *
+ * To try an update without publishing one, serve a folder with
+ * latest-mac.yml and the zip, and start Realm with
+ * REALM_UPDATE_FEED=http://127.0.0.1:<port>.
+ */
+import { spawn } from 'child_process';
+import crypto from 'crypto';
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import log from 'electron-log';
-import Store from 'electron-store';
 import { autoUpdater, UpdateInfo } from 'electron-updater';
+import fs from 'fs';
 import path from 'path';
 
-import { getReleaseChannelFromSettings } from '../os/lib/settings';
-import { isDevelopment } from './helpers/env';
-import { resolveHtmlPath, resolveUpdaterPath } from './util';
+import { getAssetPath, resolveHtmlPath } from './util';
 
-const store = new Store();
+const OWNER = 'infosovereignstack';
+const REPO = 'realm-releases';
+export const RELEASES_PAGE = `https://github.com/${OWNER}/${REPO}/releases`;
+const TEST_FEED = process.env.REALM_UPDATE_FEED;
 
-const RESOURCES_PATH = app.isPackaged
-  ? path.join(process.resourcesPath, 'assets')
-  : path.join(__dirname, '../../assets');
+type Mode = 'manual' | 'quiet';
 
-const getAssetPath = (...paths: string[]): string => {
-  return path.join(RESOURCES_PATH, ...paths);
-};
-
-/*****
- *
- * NOTE: nearly impossible to test in development mode. see here:
- *   https://github.com/electron-userland/electron-builder/issues/1505
- *
- */
-
-// for now, until we get Windows and Linux auto updating pipelines to fully work,
-//  log ALL builds, not just dev or prod
-// log.transports.file.level = isDevelopment ? 'debug' : 'info';
 log.transports.file.level = 'verbose';
-// log.verbose(process.env);
 
-// const { AUTOUPDATE_FEED_URL, RELEASE_CHANNEL } = process.env;
-
-// a note on isOnline...
-//  from this: https://www.electronjs.org/docs/latest/api/net#netisonline
-// "A return value of false is a pretty strong indicator that the user won't
-//  be able to connect to remote sites. However, a return value of true is
-//  inconclusive; even if some link is up, it is uncertain whether a particular
-//  connection attempt to a particular remote site will be successful."
-//
-//  so it appears there is not 100% guarantee the checkForUpdates will successfully
-//    connect, even if isOnline is true. something to keep in mind.
-export interface IAppUpdater {
-  checkForUpdates: (mainWindow: BrowserWindow, manualCheck: boolean) => void;
-}
-
-// to properly test auto update in development, see:
-//  https://github.com/SimulatedGREG/electron-vue/issues/375#issuecomment-388873561
-if (process.env.NODE_ENV === 'development') {
-  // set the version to whatever value is needed so that this version (semver)
-  //  is "less than" the version found on the update server
-  app.getVersion = () => process.env.AUTOUPDATE_CURRENT_VERSION || '0.1.0';
-}
-
-interface IpcHandler {
-  channel: string;
-  listener: () => void;
-}
-
-export class AppUpdater implements IAppUpdater {
-  private manualCheck = false;
-  private doneCallback: undefined | ((value: unknown) => void) = undefined;
-  private progressWindow: BrowserWindow | null = null;
-  private splashWindow: BrowserWindow | null = null;
-  private handlers: IpcHandler[] = [];
-  private updateInfo: UpdateInfo | undefined = undefined;
-  private autoUpdater: typeof autoUpdater;
-  public checkingForUpdates = false;
+class AppUpdater {
+  private mode: Mode = 'quiet';
+  private window: BrowserWindow | null = null;
+  private info: UpdateInfo | null = null;
+  // macOS: the unpacked new Realm.app, ready to put in place
+  private macStaged: string | null = null;
+  public busy = false;
 
   constructor() {
     autoUpdater.removeAllListeners();
-    this.autoUpdater = autoUpdater;
+    autoUpdater.logger = log;
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.setFeedURL(
+      TEST_FEED
+        ? { provider: 'generic', url: TEST_FEED }
+        : { provider: 'github', owner: OWNER, repo: REPO }
+    );
 
-    if (!process.env.AUTOUPDATE_FEED_URL) return;
-    // good luck trying to test on localmachine
-    if (isDevelopment) {
-      this.autoUpdater.updateConfigPath = path.join(
-        __dirname,
-        'dev-app-update.json'
-      );
-    } else if (process.platform === 'win32' || process.platform === 'linux') {
-      // on windows builds, we generate an auto update config file at runtime
-      //  since there are issues with our current package.json scripts and persisting
-      //  environment variables across script commands
-      this.autoUpdater.updateConfigPath = `${process.resourcesPath}/updater/app-update.yml`;
-      log.verbose(
-        'autoUpdater.updateConfigPath => %o',
-        this.autoUpdater.updateConfigPath
-      );
-    } else {
-      // proxy private github repo requests
-      this.autoUpdater.setFeedURL({
-        provider: 'generic',
-        // see the app/src/renderer/system/updater/readme.md for more information
-        url: process.env.AUTOUPDATE_FEED_URL,
-        channel: getReleaseChannelFromSettings(),
-      });
-    }
-    // autoUpdater.autoInstallOnAppQuit = true;
-    // must force this set or 'rename' operations post-download will fail
-    this.autoUpdater.autoDownload = false;
-    this.autoUpdater.on('error', (error) => {
-      this.progressWindow?.webContents.send('auto-updater-message', {
-        name: 'error',
-        error: error == null ? 'unknown' : (error.stack || error).toString(),
-      });
+    autoUpdater.on('update-available', (info: UpdateInfo) => {
+      this.info = info;
+      this.window?.show();
+      this.send('update-available', { version: info.version });
     });
-    this.autoUpdater.on('checking-for-update', async () => {
-      this.progressWindow?.webContents.send('auto-updater-message', {
-        name: 'checking-for-updates',
-        inAppWindow: this.manualCheck,
-      });
+    autoUpdater.on('update-not-available', () => {
+      if (this.mode === 'manual') this.send('update-not-available');
+      else this.done();
     });
-    this.autoUpdater.on('update-available', (info: UpdateInfo) => {
-      console.log('update-available', info);
-      this.progressWindow?.show();
-      this.splashWindow?.close();
-      this.splashWindow = null;
-      this.updateInfo = info;
-      // Keep the version up to date in the store so we, on boot, know if the user has
-      // uninstalled/reinstalled the app since the last time it was run.
-      store.set('realmRelease', info.version);
+    autoUpdater.on('download-progress', (stats) => {
+      this.send('update-status', { stats, info: this.info });
+    });
+    autoUpdater.on('update-downloaded', () => this.send('update-downloaded'));
+    autoUpdater.on('error', (error) => this.fail(error));
 
-      if (!this.manualCheck) {
-        this.progressWindow?.webContents.send('auto-updater-message', {
-          name: 'starting-download',
-          ...info,
-          inAppWindow: this.manualCheck,
-        });
-        this.autoUpdater.downloadUpdate();
-      } else {
-        this.progressWindow?.webContents.send('auto-updater-message', {
-          name: 'update-available',
-          version: info.version,
-          inAppWindow: this.manualCheck,
-        });
-      }
-    });
-    this.autoUpdater.on('update-not-available', () => {
-      if (process.env.NODE_ENV === 'development') {
-        this.done();
-      }
-      // only show this message if the user chose to run an update check manually
-      if (this.manualCheck) {
-        this.progressWindow?.webContents.send('auto-updater-message', {
-          name: 'update-not-available',
-          inAppWindow: this.manualCheck,
-        });
-      } else {
-        console.log('update-not-available -> manualCheck');
-        this.done();
-      }
-    });
-    this.autoUpdater.on('update-downloaded', () => {
-      if (!this.manualCheck) {
-        // if (process.env.NODE_ENV === 'development') {
-        //   // skips the install and restart for dev mode
-        //   this.done();
-        // }
-        this.progressWindow?.webContents.send('update-status', {
-          name: 'installing-updates',
-          inAppWindow: this.manualCheck,
-        });
-        setImmediate(() => this.autoUpdater.quitAndInstall());
-      } else {
-        console.log('update-downloaded', this.updateInfo);
-        this.progressWindow?.webContents.send('auto-updater-message', {
-          name: 'update-downloaded',
-          inAppWindow: this.manualCheck,
-        });
-      }
-    });
-    this.autoUpdater.on('download-progress', (stats) => {
-      this.progressWindow?.webContents.send('auto-updater-message', {
-        stats,
-        info: this.updateInfo,
-        name: 'update-status',
-        inAppWindow: this.manualCheck,
-      });
-    });
-    this.autoUpdater.logger = log;
+    ipcMain.handle('download-updates', () => this.download());
+    ipcMain.handle('install-updates', () => this.install());
+    ipcMain.handle('cancel-updates', () => this.done());
   }
 
-  done = () => {
-    this.handlers.forEach((handler) => ipcMain.removeHandler(handler.channel));
-    this.splashWindow?.close();
-    this.splashWindow = null;
-    this.progressWindow?.close();
-    this.progressWindow = null;
-    this.doneCallback && this.doneCallback('continue');
-  };
-
-  startUpdateUI = (mainWindow: BrowserWindow | null, manualCheck = false) => {
-    this.manualCheck = manualCheck;
-    // this is not needed if the app is already open (mainWindow !== null)
-    if (!mainWindow) {
-      // show a splash on startup (manual check or not)
-      this.splashWindow = new BrowserWindow({
-        width: 420,
-        height: 310,
-        icon: getAssetPath('icon.png'),
-        title: 'Please wait',
-        frame: false,
-        center: true,
-        resizable: false,
-        movable: false,
-        webPreferences: {
-          devTools: false,
-        },
-      });
-      // must be raw content. any attempt to do stuff with auto generated react/html (see startUpdateUI)
-      //  takes a while to load; especially in development when its built on the fly
-      this.splashWindow.loadURL(resolveUpdaterPath('initial.html'));
-    } else {
-      this.splashWindow = null;
+  /** Look for a new version. 'quiet' shows nothing unless there is one. */
+  check = (parent: BrowserWindow | null, mode: Mode) => {
+    if (!app.isPackaged && !TEST_FEED) return;
+    if (this.busy) {
+      this.window?.show();
+      return;
     }
-    // create this window hidden. only show if manual check or updates found
-    // if (!mainWindow) {
-    this.progressWindow = new BrowserWindow({
-      show: mainWindow ? true : false,
-      parent: mainWindow ?? undefined,
+    if (mode === 'manual' && !net.isOnline()) {
+      dialog.showMessageBox({
+        title: 'Offline',
+        message:
+          "Realm can't reach the internet. Check your connection and try again.",
+      });
+      return;
+    }
+    this.busy = true;
+    this.mode = mode;
+    this.info = null;
+    this.macStaged = null;
+    this.window = new BrowserWindow({
+      show: mode === 'manual',
+      parent: parent ?? undefined,
       width: 420,
       height: 310,
       icon: getAssetPath('icon.png'),
-      title: 'Update Progress',
+      title: 'Realm Update',
       acceptFirstMouse: true,
       fullscreen: false,
       frame: false,
@@ -247,76 +118,199 @@ export class AppUpdater implements IAppUpdater {
           : path.join(__dirname, '../../.holium/dll/updater.js'),
       },
     });
-    this.progressWindow.webContents.on('did-finish-load', () => {
-      this.handlers = [
-        {
-          channel: 'download-updates',
-          listener: () => {
-            this.progressWindow?.webContents.send('update-status', {
-              name: 'starting-download',
-              ...this.updateInfo,
-              inAppWindow: this.manualCheck,
-            });
-            this.autoUpdater.downloadUpdate();
-          },
-        },
-        {
-          channel: 'cancel-updates',
-          listener: () => {
-            this.done();
-          },
-        },
-        {
-          channel: 'install-updates',
-          listener: () => {
-            console.log('install-updates');
-            this.progressWindow?.webContents.send('update-status', {
-              name: 'installing-updates',
-            });
-            setImmediate(() => this.autoUpdater.quitAndInstall());
-          },
-        },
-      ];
-      this.handlers.forEach((handler) => {
-        ipcMain.removeHandler(handler.channel);
-        ipcMain.handle(handler.channel, handler.listener.bind(this));
-      });
-      this.autoUpdater.checkForUpdates().catch((error) => {
-        console.log(error);
-        // this is bad. just show the error without a fancy screen and move on...
-        // dialog.showErrorBox(
-        //   'Auto Update Error',
-        //   // @ts-ignore
-        //   error == null ? 'unknown' : (error.stack || error).toString()
-        // );
-        // close all the updater windows and continue
-        this.done();
-      });
+    this.window.on('closed', () => {
+      this.window = null;
+      this.busy = false;
     });
-    this.progressWindow.webContents.loadURL(resolveHtmlPath('updater.html'));
+    this.window.webContents.once('did-finish-load', () => {
+      autoUpdater.checkForUpdates().catch((e) => this.fail(e));
+    });
+    this.window.webContents.loadURL(resolveHtmlPath('updater.html'));
   };
 
-  // for manual update checks, report errors on internet connectivity. for
-  //   auto update checks, gracefully ignore.
-  checkForUpdates = (
-    mainWindow: BrowserWindow | null = null,
-    manualCheck = false
-  ) => {
-    return new Promise((resolve) => {
-      if (!process.env.AUTOUPDATE_FEED_URL) {
-        resolve('continue');
-        return;
-      }
-      this.doneCallback = resolve;
-      if (net.isOnline()) {
-        this.startUpdateUI(mainWindow, manualCheck);
-      } else {
-        dialog.showMessageBox({
-          title: 'Offline',
-          message:
-            'It appears you do not have internet connectivity. Check your internet connection and try again.',
-        });
-      }
+  private send(name: string, payload: object = {}) {
+    this.window?.webContents.send('auto-updater-message', {
+      name,
+      ...payload,
+      inAppWindow: this.mode === 'manual',
     });
-  };
+  }
+
+  private fail(error: unknown) {
+    log.error('AppUpdater: %o', error);
+    if (this.mode === 'quiet' && !this.info) {
+      this.done(); // a startup check that failed: say nothing
+      return;
+    }
+    const e = error as any;
+    this.window?.show();
+    this.send('error', {
+      error: e == null ? 'unknown' : String(e.message ?? e),
+    });
+  }
+
+  private done() {
+    this.window?.close();
+    this.window = null;
+    this.busy = false;
+  }
+
+  private download() {
+    if (!this.info) return;
+    this.send('starting-download', { ...this.info });
+    if (process.platform === 'darwin') {
+      this.downloadMac(this.info).then(
+        () => this.send('update-downloaded'),
+        (e) => this.fail(e)
+      );
+    } else {
+      autoUpdater.downloadUpdate().catch((e) => this.fail(e));
+    }
+  }
+
+  private install() {
+    this.send('installing-updates');
+    if (process.platform === 'darwin') {
+      try {
+        this.installMac();
+      } catch (e) {
+        this.fail(e);
+      }
+    } else {
+      setImmediate(() => autoUpdater.quitAndInstall());
+    }
+  }
+
+  // --- macOS ---------------------------------------------------------------
+
+  /** The running Realm.app */
+  private static bundle() {
+    return path.resolve(process.execPath, '../../..');
+  }
+
+  private async downloadMac(info: UpdateInfo) {
+    const bundle = AppUpdater.bundle();
+    const folder = path.dirname(bundle);
+    if (!bundle.endsWith('.app') || bundle.startsWith('/Volumes/')) {
+      throw new Error(
+        'Move Realm to your Applications folder, open it from there, and try again.'
+      );
+    }
+    fs.accessSync(folder, fs.constants.W_OK);
+    const file = info.files.find((f) => f.url.endsWith('.zip'));
+    if (!file) throw new Error(`Version ${info.version} has no Mac update.`);
+    const url = TEST_FEED
+      ? `${TEST_FEED}/${file.url}`
+      : `https://github.com/${OWNER}/${REPO}/releases/download/v${info.version}/${file.url}`;
+
+    // Unpack beside the app, so putting it in place is a rename.
+    const stage = path.join(folder, `.realm-update-${info.version}`);
+    fs.rmSync(stage, { recursive: true, force: true });
+    fs.mkdirSync(stage);
+    const zip = path.join(stage, 'update.zip');
+
+    const res = await net.fetch(url);
+    if (!res.ok || !res.body) throw new Error(`Download failed (${res.status}).`);
+    const total = Number(res.headers.get('content-length')) || file.size || 0;
+    const hash = crypto.createHash('sha512');
+    const out = fs.createWriteStream(zip);
+    const reader = res.body.getReader();
+    let transferred = 0;
+    const started = Date.now();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      hash.update(value);
+      if (!out.write(value)) await new Promise((ok) => out.once('drain', ok));
+      transferred += value.length;
+      const secs = (Date.now() - started) / 1000 || 1;
+      this.send('update-status', {
+        info,
+        stats: {
+          total,
+          transferred,
+          percent: total ? (transferred / total) * 100 : 0,
+          bytesPerSecond: transferred / secs,
+          delta: value.length,
+        },
+      });
+    }
+    await new Promise((ok, bad) => {
+      out.on('error', bad);
+      out.end(() => ok(null));
+    });
+    if (hash.digest('base64') !== file.sha512) {
+      fs.rmSync(stage, { recursive: true, force: true });
+      throw new Error("The download didn't match the published checksum.");
+    }
+
+    await new Promise((ok, bad) => {
+      const p = spawn('/usr/bin/ditto', ['-x', '-k', zip, stage]);
+      p.on('error', bad);
+      p.on('exit', (code) =>
+        code === 0 ? ok(null) : bad(new Error(`Unpacking failed (${code}).`))
+      );
+    });
+    fs.rmSync(zip);
+    const unpacked = fs.readdirSync(stage).find((n) => n.endsWith('.app'));
+    if (!unpacked) throw new Error('The update has no Realm.app in it.');
+    this.macStaged = path.join(stage, unpacked);
+  }
+
+  private installMac() {
+    if (!this.macStaged) throw new Error('Download the update first.');
+    const bundle = AppUpdater.bundle();
+    const stage = path.dirname(this.macStaged);
+    // Wait for Realm to quit, swap the apps (putting the old one back if
+    // that fails), clean up, and reopen Realm.
+    const script = `
+      while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+      rm -rf "$2.old"
+      if mv "$2" "$2.old" && mv "$3" "$2"; then
+        rm -rf "$2.old"
+      elif [ ! -e "$2" ] && [ -e "$2.old" ]; then
+        mv "$2.old" "$2"
+      fi
+      rm -rf "$4"
+      xattr -dr com.apple.quarantine "$2" 2>/dev/null
+      app="$2"
+      shift 4
+      open "$app" --args "$@"
+    `;
+    // reopen with the same arguments (e.g. --user-data-dir)
+    const args = process.argv.slice(1).filter((a) => !a.startsWith('-psn'));
+    log.info('AppUpdater: installing %s over %s', this.macStaged, bundle);
+    const child = spawn(
+      '/bin/sh',
+      [
+        '-c',
+        script,
+        'realm-update',
+        String(process.pid),
+        bundle,
+        this.macStaged,
+        stage,
+        ...args,
+      ],
+      { detached: true, stdio: 'ignore' }
+    );
+    child.unref();
+    setImmediate(() => app.quit());
+  }
 }
+
+let updater: AppUpdater | null = null;
+
+/** Look for a new version; see the top of this file. */
+export const checkForUpdates = (
+  parent: BrowserWindow | null,
+  mode: Mode = 'manual'
+) => {
+  updater ??= new AppUpdater();
+  updater.check(parent, mode);
+};
+
+ipcMain.handle('app:check-for-updates', (event) => {
+  checkForUpdates(BrowserWindow.fromWebContents(event.sender));
+});
+ipcMain.handle('app:version', () => app.getVersion());
