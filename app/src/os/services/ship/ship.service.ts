@@ -12,6 +12,7 @@ import AuthService from '../auth/auth.service';
 import ChatService from './chat/chat.service';
 import { FriendsService } from './friends/friends.service';
 import LexiconService from './lexicon/lexicon.service';
+import { GooseService } from './goose/goose.service';
 import { NotesService } from './notes/notes.service';
 import NotificationsService from './notifications/notifications.service';
 import { SettingsService } from './settings/settings.service';
@@ -52,6 +53,7 @@ export class ShipService extends AbstractService<any> {
     trove: TroveService;
     settings: SettingsService;
     trunk: TrunkService;
+    goose: GooseService;
   };
 
   constructor(
@@ -164,6 +166,7 @@ export class ShipService extends AbstractService<any> {
       trove: new TroveService(undefined, this.shipDB.db),
       settings: new SettingsService(this.serviceOptions, this.shipDB.db),
       trunk: new TrunkService(this.serviceOptions),
+      goose: new GooseService(this.serviceOptions),
     };
   }
 
@@ -173,6 +176,7 @@ export class ShipService extends AbstractService<any> {
     this.initChat();
     this.initLexicon();
     this.services?.trunk.init();
+    this.services?.goose.init();
   }
 
   private async initSpaces() {
@@ -248,6 +252,7 @@ export class ShipService extends AbstractService<any> {
     this.services?.spaces.reset();
     this.services?.bazaar.reset();
     this.services?.trunk.reset();
+    this.services?.goose.reset();
   }
 
   public async cleanup() {

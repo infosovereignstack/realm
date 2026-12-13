@@ -90,5 +90,14 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
+  goose: {
+    id: 'goose',
+    title: 'Goose',
+    type: 'native',
+    color: '#86c5c9',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
   ...devApps,
 };

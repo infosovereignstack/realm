@@ -17,3 +17,4 @@ export const NotesIPC = window.notesService;
 export const LexiconIPC = window.lexiconService;
 export const TroveIPC = window.troveService;
 export const TrunkIPC = window.trunkService;
+export const GooseIPC = window.gooseService;

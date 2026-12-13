@@ -1,0 +1,10 @@
+:~
+    title+'Realm Goose'
+    info+'A goose for your Realm desktop. It carries notes to your friends.'
+    color+0xf4.f1e8
+    version+[0 1 0]
+    website+'https://github.com/infosovereignstack/realm'
+    license+'MIT'
+    base+'goose'
+    site+/goose
+==
