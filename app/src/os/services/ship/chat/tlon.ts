@@ -348,8 +348,8 @@ export function fragmentsToStory(
           block: {
             image: {
               src: value,
-              width: Number(f.metadata?.width) || 0,
-              height: Number(f.metadata?.height) || 0,
+              width: Math.round(parseFloat(f.metadata?.width)) || 0,
+              height: Math.round(parseFloat(f.metadata?.height)) || 0,
               alt: '',
             },
           },

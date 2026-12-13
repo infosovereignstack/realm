@@ -22,28 +22,49 @@ export const ImageBlock = ({
   const [isLoaded, setIsLoaded] = useState(false);
   const [naturalWidth, setNaturalWidth] = useState(320);
   const [naturalHeight, setNaturalHeight] = useState(427);
+  // Tlon stores an image's pixel size ("1200", "800"). That is its shape,
+  // not how big to draw it: sizing the <img> with it stretched the image
+  // once CSS capped the width. Keep the shape and let the width decide.
+  const ratio = useMemo(() => {
+    const w = parseFloat(String(width));
+    const h = parseFloat(String(height));
+    const unitless = (v: unknown) =>
+      typeof v === 'number' || /^\d+(\.\d+)?$/.test(String(v ?? ''));
+    return w > 0 && h > 0 && unitless(width) && unitless(height)
+      ? `${w} / ${h}`
+      : null;
+  }, [width, height]);
   const parsedHeight = useMemo(
     () =>
-      (height
+      (ratio
+        ? 'auto'
+        : height
         ? typeof height === 'number'
           ? `${height}px`
           : height
         : '100%') as string,
-    [height]
+    [height, ratio]
   );
 
   const parsedWidth = useMemo(
     () =>
-      (width
+      (ratio
+        ? undefined
+        : width
         ? typeof width === 'number'
           ? `${width}px`
           : width
         : 'fit-content') as string,
-    [width]
+    [width, ratio]
   );
 
   return (
-    <Block id={id} variant={variant} width={width} {...rest}>
+    <Block
+      id={id}
+      variant={variant}
+      width={ratio ? 'inherit' : width}
+      {...rest}
+    >
       <Item
         original={image}
         thumbnail={image}
@@ -58,8 +79,9 @@ export const ImageBlock = ({
             loading="eager"
             {...(showLoader && { isSkeleton: !isLoaded })}
             src={image}
-            height={parsedHeight}
+            height={ratio ? undefined : parsedHeight}
             width={parsedWidth}
+            style={ratio ? { height: 'auto', aspectRatio: ratio } : undefined}
             draggable={false}
             onLoad={() => {
               if (showLoader) {

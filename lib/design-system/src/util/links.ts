@@ -3,7 +3,6 @@ const SPOTIFY_REGEX =
 
 const MUSIC_LINKS = {
   SPOTIFY: SPOTIFY_REGEX,
-  YOUTUBE: /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/)(watch\?v=)(\w+)/,
   SOUNDCLOUD: /(?:https?:\/\/)?(?:www\.)?(?:soundcloud\.com\/)(\w+)\/(\w+)/,
   APPLE_MUSIC:
     /(?:https?:\/\/)?(?:www\.)?(?:music\.apple\.com\/)(album|track|artist|playlist)\/(\w+)/,
@@ -23,12 +22,35 @@ const TWITTER_REGEX = [
   /(?:https?:\/\/)?(?:www\.)?(?:twitter\.com\/)(\w+)\/status\/(\w+)/,
 ];
 
+// Video ids are 11 characters of [A-Za-z0-9_-]; \w alone cut off ids with
+// a dash. Also www., m., music. and youtube-nocookie.com, plus /shorts/ and
+// /live/ links.
+const YT_HOST = String.raw`(?:https?:\/\/)?(?:(?:www|m|music)\.)?`;
 const YOUTUBE_REGEX = [
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/)(watch\?v=)(\w+)/,
-  /(?:https?:\/\/)?(?:www\.)?(?:youtu\.be\/)(\w+)/,
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/)(embed\/)(\w+)/,
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/)(v\/)(\w+)/,
+  new RegExp(`${YT_HOST}youtube(?:-nocookie)?\\.com\\/watch\\?(?:.*&)?v=([\\w-]{11})`),
+  new RegExp(`${YT_HOST}youtu\\.be\\/([\\w-]{11})`),
+  new RegExp(`${YT_HOST}youtube(?:-nocookie)?\\.com\\/(?:embed|v|shorts|live)\\/([\\w-]{11})`),
 ];
+
+/** The video id and start time of a YouTube link, or null. */
+export const parseYoutubeLink = (
+  link: string
+): { id: string; start: number } | null => {
+  for (const re of YOUTUBE_REGEX) {
+    const m = link.match(re);
+    if (!m) continue;
+    let start = 0;
+    const t = link.match(/[?&#](?:t|start)=(?:(\d+)h)?(?:(\d+)m)?(\d+)?s?/);
+    if (t) {
+      start =
+        Number(t[1] ?? 0) * 3600 + Number(t[2] ?? 0) * 60 + Number(t[3] ?? 0);
+    }
+    return { id: m[1], start };
+  }
+  return null;
+};
+
+export const isYoutubeLink = (link: string) => parseYoutubeLink(link) !== null;
 
 const VIDEO_REGEX = [
   ...YOUTUBE_REGEX,

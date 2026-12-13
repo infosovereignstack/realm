@@ -3,7 +3,11 @@ import ReactPlayer from 'react-player';
 import styled from 'styled-components';
 
 import { Flex, Icon, Text } from '../../../general';
-import { isSoundcloudLink, isSpotifyLink } from '../../util/links';
+import {
+  isSoundcloudLink,
+  isSpotifyLink,
+  parseYoutubeLink,
+} from '../../util/links';
 import { Block, BlockProps } from '../Block/Block';
 
 type MediaBlockProps = {
@@ -22,7 +26,40 @@ export const MediaBlock = ({
 
   const isSpotify = useMemo(() => isSpotifyLink(url), [url]);
   const isSoundcloud = useMemo(() => isSoundcloudLink(url), [url]);
+  const youtube = useMemo(() => parseYoutubeLink(url), [url]);
   let heightOverride = height;
+
+  if (youtube) {
+    // YouTube refuses embeds without a web referrer (Error 153), and an
+    // iframe in Realm's file:// page sends none. A webview can send one;
+    // localhost tells YouTube nothing about the person or their ship.
+    const width = 320;
+    const h = Math.round((width * 9) / 16);
+    const params = new URLSearchParams({ rel: '0', modestbranding: '1' });
+    if (youtube.start) params.set('start', String(youtube.start));
+    return (
+      <MediaWrapper
+        {...rest}
+        height={h + 12}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ opacity: 0.2 }}
+      >
+        <webview
+          id={rest.id}
+          src={`https://www.youtube-nocookie.com/embed/${youtube.id}?${params}`}
+          httpreferrer="https://localhost/"
+          allowpopups={'true' as any}
+          style={{
+            borderRadius: '4px',
+            overflow: 'hidden',
+            width,
+            height: h,
+          }}
+        />
+      </MediaWrapper>
+    );
+  }
 
   if (isSpotify) {
     heightOverride = 80;
