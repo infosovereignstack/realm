@@ -19,6 +19,16 @@ echo "nockbox/iris $(git -C "$WORK/iris" rev-parse HEAD)" > "$OUT/SOURCE"
 # Realm's additions (see app/assets/iris-realm/realm-shim.js): the shim runs
 # in the worker before Iris, and the bridge page relays to the main process.
 cp "$ROOT/app/assets/iris-realm/"{realm-shim.js,realm-bridge.html,realm-bridge.js} "$OUT/"
+# A fixed key gives Iris the same extension id wherever Realm is installed
+# (otherwise Electron derives it from the folder, and moving Realm would
+# hide the wallet). The id is pcigmbigaaeelbcekfkphaalnmcmgjef.
+node -e '
+  const fs = require("fs");
+  const [manifest, key] = process.argv.slice(1);
+  const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  m.key = fs.readFileSync(key, "utf8").trim();
+  fs.writeFileSync(manifest, JSON.stringify(m, null, 2) + "\n");
+' "$OUT/manifest.json" "$ROOT/app/assets/iris-realm/manifest-key.txt"
 { echo "import './realm-shim.js';"; cat "$OUT/service-worker-loader.js"; } > "$WORK/loader.js"
 mv "$WORK/loader.js" "$OUT/service-worker-loader.js"
 echo "Iris built into $OUT"

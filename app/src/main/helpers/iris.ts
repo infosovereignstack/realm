@@ -11,8 +11,13 @@
  */
 import { app, BrowserWindow, ipcMain, session } from 'electron';
 import log from 'electron-log';
+import fs from 'fs';
+import path from 'path';
 
 import { getAssetPath } from '../util';
+
+// Fixed by the "key" in Iris's manifest (scripts/build-iris.sh)
+const IRIS_ID = 'pcigmbigaaeelbcekfkphaalnmcmgjef';
 
 let extensionId: string | null = null;
 let bridge: BrowserWindow | null = null;
@@ -155,12 +160,44 @@ let loading: Promise<string | null> | null = null;
 // Safe to call more than once: the first call does the work.
 export const loadIris = () => (loading ??= load());
 
+/**
+ * Realm 0.0.10 and 0.0.11 gave Iris an id that depended on where Realm was
+ * installed. Once, carry that wallet over to the fixed id: copy the old
+ * extension storage, taking the largest if there are several (an empty
+ * one holds only settings).
+ */
+const adoptOldWallet = () => {
+  const dir = path.join(app.getPath('userData'), 'Local Extension Settings');
+  if (!fs.existsSync(dir) || fs.existsSync(path.join(dir, IRIS_ID))) return;
+  const size = (d: string) =>
+    fs
+      .readdirSync(d)
+      .reduce((n, f) => n + fs.statSync(path.join(d, f)).size, 0);
+  const old = fs
+    .readdirSync(dir)
+    .filter((n) => /^[a-p]{32}$/.test(n))
+    .map((n) => ({ n, size: size(path.join(dir, n)) }))
+    .sort((a, b) => b.size - a.size)[0];
+  if (!old) return;
+  fs.cpSync(path.join(dir, old.n), path.join(dir, IRIS_ID), {
+    recursive: true,
+    filter: (src) => path.basename(src) !== 'LOCK',
+  });
+  log.info('iris.ts: carried the wallet over from', old.n);
+};
+
 const load = async () => {
   const ses = session.defaultSession;
   try {
+    try {
+      adoptOldWallet();
+    } catch (e) {
+      log.error('iris.ts: could not carry the old wallet over', e);
+    }
     const ext = await ses.extensions.loadExtension(getAssetPath('iris'));
     extensionId = ext.id;
     log.info('iris.ts: loaded Iris Wallet', ext.version, ext.id);
+    if (ext.id !== IRIS_ID) log.warn('iris.ts: expected id', IRIS_ID);
     openBridge();
   } catch (e) {
     log.error('iris.ts: could not load Iris Wallet', e);
