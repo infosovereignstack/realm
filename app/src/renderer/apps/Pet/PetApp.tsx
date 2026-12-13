@@ -22,6 +22,7 @@ const MISCHIEF: Record<PetMischief, string> = {
 /** Click the kitty at the top of the window to see what it can do. */
 const SHOWCASE: KittyPose[] = [
   'walk',
+  'stride',
   'bat',
   'stretch',
   'loaf',

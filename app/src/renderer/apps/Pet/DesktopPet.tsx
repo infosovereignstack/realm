@@ -303,6 +303,7 @@ const PetActor = ({
       <KittySprite
         color={color}
         pose={view.pose}
+        walkDistance={brain.walkDistance}
         carry={view.carry}
         style={{ pointerEvents: 'auto' }}
       />

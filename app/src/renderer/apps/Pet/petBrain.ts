@@ -104,6 +104,9 @@ export class PetBrain {
   private mouseEl: HTMLElement | null = null;
   private mouse = { x: 0, y: 0, facing: 1 as 1 | -1, path: [] as { x: number; y: number }[], speed: 280 };
   private target: { x: number; y: number; speed: number } | null = null;
+  // Keep footfalls synchronized with actual travel, even after a slow frame.
+  private travelled = 0;
+  walkDistance = () => this.travelled;
   private arrive: (() => void) | null = null;
   private follow: (() => { x: number; y: number } | null) | null = null;
   private leapState: {
@@ -243,6 +246,7 @@ export class PetBrain {
         const dist = Math.hypot(dx, dy);
         const step = this.target.speed * dt;
         this.face(dx);
+        this.travelled += Math.min(dist, step);
         if (dist <= step) {
           this.x = this.target.x;
           this.y = this.target.y;
@@ -304,9 +308,11 @@ export class PetBrain {
     return WALK[petStore.settings.mischief];
   }
 
-  private moveTo(x: number, y: number, speed?: number) {
-    const s = speed ?? this.walkSpeed;
-    this.pose(s > 150 ? 'run' : 'walk');
+  private moveTo(x: number, y: number, pace: number | 'stride' = this.walkSpeed) {
+    const s = pace === 'stride' ? this.walkSpeed : pace;
+    this.travelled = 0;
+    const purposeful = pace === 'stride' || this.view.carry !== null;
+    this.pose(s > 150 ? 'run' : purposeful ? 'stride' : 'walk');
     return this.guard<void>((resolve) => {
       this.target = { x, y, speed: s };
       this.arrive = () => {
@@ -775,7 +781,7 @@ export class PetBrain {
     });
     const p = at();
     const side = this.x < p.x ? -1 : 1;
-    await this.moveTo(clamp(p.x + side * 150, W / 2, b.width - W / 2), p.y);
+    await this.moveTo(clamp(p.x + side * 150, W / 2, b.width - W / 2), p.y, 'stride');
     this.face(p.x - this.x);
     this.pose('crouch');
     await this.sleep(rand(900, 1600));
@@ -813,7 +819,7 @@ export class PetBrain {
     const start = perch();
     if (!start) return;
     // walk up close, then jump up
-    await this.moveTo(start.x - 70 * Math.sign(start.x - this.x || 1), clamp(start.y + 90, this.band().top, this.band().bottom));
+    await this.moveTo(start.x - 70 * Math.sign(start.x - this.x || 1), clamp(start.y + 90, this.band().top, this.band().bottom), 'stride');
     this.pose('crouch');
     await this.sleep(450);
     const top = perch();
@@ -853,7 +859,7 @@ export class PetBrain {
     const r = { left: c.left - o.left, top: c.top - o.top, width: c.width };
     const fromLeft = this.x < r.left + r.width / 2;
     const facing = fromLeft ? 1 : -1;
-    await this.moveTo(r.left + r.width / 2 - 46 * facing, r.top - 2);
+    await this.moveTo(r.left + r.width / 2 - 46 * facing, r.top - 2, 'stride');
     this.set({ facing });
     this.pose('sit');
     await this.sleep(500);

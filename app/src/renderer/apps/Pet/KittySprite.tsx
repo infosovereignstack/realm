@@ -1,5 +1,7 @@
 import { CSSProperties, memo, useEffect, useRef } from 'react';
 
+import { drawWalk, WALK_SCALE } from './kittyWalk';
+
 const black: string = require('./black.png');
 const calico: string = require('./calico.png');
 const cream: string = require('./cream.png');
@@ -7,6 +9,7 @@ const cream: string = require('./cream.png');
 export type KittyPose =
   | 'stand'
   | 'walk'
+  | 'stride'
   | 'run'
   | 'sit'
   | 'purr'
@@ -150,7 +153,8 @@ function paint(
   carry: KittyCarry,
   t: number,
   dx: number,
-  dy: number
+  dy: number,
+  distance = t * 64
 ) {
   ctx.setTransform(2, 0, 0, 2, 0, 0);
   ctx.clearRect(0, 0, KITTY_WIDTH, KITTY_HEIGHT);
@@ -268,17 +272,17 @@ function paint(
     return;
   }
 
-  const moving = pose === 'walk' || pose === 'run';
+  if (pose === 'walk' || pose === 'stride') {
+    place(945, 1146, WALK_SCALE);
+    drawWalk(ctx, sheet, coat, pose, distance, () =>
+      parcel(ctx, carry, 1060, 939, t)
+    );
+    return;
+  }
   const run = pose === 'run';
-  const phase = t * (run ? 16 : 9);
-  const stride = moving ? (1 - Math.cos(phase)) / 2 : 0;
-  place(
-    945,
-    1149,
-    0.273,
-    false,
-    moving ? Math.sin(phase) ** 2 * (run ? 5 : 1.8) : 0
-  );
+  const phase = t * 16;
+  const stride = run ? (1 - Math.cos(phase)) / 2 : 0;
+  place(945, 1149, WALK_SCALE, false, run ? Math.sin(phase) ** 2 * 5 : 0);
   ctx.save();
   pivot(ctx, 895, 971, wave * 0.12);
   cut('M785 790 H879 L911 956 L894 996 H785 Z', () => part(785, 790, 130, 210));
@@ -289,9 +293,9 @@ function paint(
   dot(1044, 1033, 26, coat.fur);
   const leg = (x: number, dir: number, outline: string) => {
     ctx.save();
-    const lift = moving ? Math.max(0, dir * Math.sin(phase)) : 0;
-    ctx.translate(0, -lift * (run ? 20 : 10));
-    pivot(ctx, x, 1040, dir * stride * (run ? 1.05 : 0.81));
+    const lift = run ? Math.max(0, dir * Math.sin(phase)) : 0;
+    ctx.translate(0, -lift * 20);
+    pivot(ctx, x, 1040, dir * stride * 1.05);
     cut(outline, () => part(850, 1020, 252, 135));
     ctx.restore();
   };
@@ -309,10 +313,11 @@ type Props = {
   color: string;
   pose: KittyPose;
   carry?: KittyCarry;
+  walkDistance?: () => number;
   style?: CSSProperties;
 };
 export const KittySprite = memo(
-  ({ color, pose, carry = null, style }: Props) => {
+  ({ color, pose, carry = null, walkDistance, style }: Props) => {
     const ref = useRef<HTMLCanvasElement>(null);
     const coat = coatFor(color);
     useEffect(() => {
@@ -327,7 +332,7 @@ export const KittySprite = memo(
           const start = performance.now();
           let last = -Infinity;
           const tick = (now: number) => {
-            if (now - last >= 32) {
+            if (pose === 'walk' || pose === 'stride' || now - last >= 32) {
               last = now;
               paint(
                 ctx,
@@ -337,7 +342,8 @@ export const KittySprite = memo(
                 carry,
                 (now - start) / 1000,
                 Number(actor?.style.getPropertyValue('--px')) || 0,
-                Number(actor?.style.getPropertyValue('--py')) || 0
+                Number(actor?.style.getPropertyValue('--py')) || 0,
+                walkDistance?.()
               );
             }
             frame = requestAnimationFrame(tick);
@@ -352,7 +358,7 @@ export const KittySprite = memo(
         stopped = true;
         cancelAnimationFrame(frame);
       };
-    }, [coat, pose, carry]);
+    }, [coat, pose, carry, walkDistance]);
     // Leave the desktop clickable above a resting cat.
     const resting = ['loaf', 'sit', 'sleep', 'purr', 'crouch'].includes(pose);
     return (
@@ -366,6 +372,8 @@ export const KittySprite = memo(
           height: KITTY_HEIGHT,
           clipPath: resting
             ? 'inset(32% 9% 0 round 12px)'
+            : pose === 'stride'
+            ? 'none'
             : 'inset(0 5% 0 round 8px)',
           ...style,
         }}
