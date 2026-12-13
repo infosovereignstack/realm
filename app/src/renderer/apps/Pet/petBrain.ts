@@ -781,7 +781,7 @@ export class PetBrain {
     await this.sleep(rand(900, 1600));
     const q = at();
     await this.leap(q.x, q.y, 380, 70);
-    this.pose('stand');
+    this.pose('bat');
     if (Math.random() < 0.4) this.say('Got you!', 1400);
     await this.sleep(700);
   }

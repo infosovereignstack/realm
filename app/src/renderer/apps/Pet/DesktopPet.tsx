@@ -14,7 +14,6 @@ import { NotesIPC, PetIPC } from 'renderer/stores/ipc';
 import { useShipStore } from 'renderer/stores/ship.store';
 
 import {
-  KITTY_CSS,
   KITTY_HEIGHT,
   KITTY_WIDTH,
   KittySprite,
@@ -264,6 +263,7 @@ const PetActor = ({
   name: string;
 }) => (
   <div
+    data-pet-actor=""
     ref={petRef}
     title={name}
     style={{
@@ -304,7 +304,7 @@ const PetActor = ({
         color={color}
         pose={view.pose}
         carry={view.carry}
-        style={{ pointerEvents: 'visiblePainted' }}
+        style={{ pointerEvents: 'auto' }}
       />
     </div>
     {view.bubble && <Bubble text={view.bubble} facing={view.facing} />}
@@ -619,7 +619,7 @@ const DesktopPetPresenter = () => {
         overflow: 'hidden',
       }}
     >
-      <style>{KITTY_CSS + MOUSE_CSS + DESKTOP_CSS}</style>
+      <style>{MOUSE_CSS + DESKTOP_CSS}</style>
       {petStore.stickies.map((s) => (
         <div
           key={s.key}

@@ -8,17 +8,8 @@ import type { PetMischief } from 'os/services/ship/pet/pet.service';
 
 import { PetIPC } from 'renderer/stores/ipc';
 
-import { KITTY_CSS, KittyPose, KittySprite } from './KittySprite';
+import { COATS, coatFor, KittyPose, KittySprite } from './KittySprite';
 import { GAMES, petStore } from './pet.store';
-
-const COLORS = [
-  { label: 'Black', value: '#151515' },
-  { label: 'Grey', value: '#7d8088' },
-  { label: 'Orange', value: '#e0893c' },
-  { label: 'Cream', value: '#eadcc0' },
-  { label: 'White', value: '#f7f5f0' },
-  { label: 'Brown', value: '#6e4a33' },
-];
 
 const MISCHIEF: Record<PetMischief, string> = {
   calm: 'Naps a lot, loafs, purrs, and brings your news. Hardly any zoomies.',
@@ -30,14 +21,14 @@ const MISCHIEF: Record<PetMischief, string> = {
 
 /** Click the kitty at the top of the window to see what it can do. */
 const SHOWCASE: KittyPose[] = [
-  'sit',
+  'walk',
+  'bat',
   'stretch',
   'loaf',
   'sleep',
   'purr',
   'alarmed',
   'crouch',
-  'walk',
   'run',
   'stand',
 ];
@@ -114,7 +105,6 @@ const Hatch = observer(() => {
         textAlign: 'center',
       }}
     >
-      <style>{KITTY_CSS}</style>
       <KittySprite color="#151515" pose={installing ? 'sleep' : 'sit'} />
       <h2 style={{ margin: 0 }}>Realm Pet</h2>
       <p style={{ margin: 0, maxWidth: 380, lineHeight: 1.5, opacity: 0.8 }}>
@@ -220,7 +210,6 @@ const PetAppPresenter = () => {
         color: 'rgba(var(--rlm-text-rgba))',
       }}
     >
-      <style>{KITTY_CSS}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
         <div
           style={{ cursor: 'pointer', flexShrink: 0 }}
@@ -267,26 +256,33 @@ const PetAppPresenter = () => {
           />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <span style={label}>Fur</span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            {COLORS.map((c) => (
-              <div
+          <span style={label}>Coat</span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {COATS.map((c) => (
+              <button
+                type="button"
                 key={c.value}
-                title={c.label}
+                aria-pressed={coatFor(settings.color) === c}
                 onClick={() => petStore.saveSettings({ color: c.value })}
                 style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  background: c.value,
-                  cursor: 'pointer',
-                  border:
-                    settings.color === c.value
-                      ? '3px solid rgba(var(--rlm-accent-rgba))'
-                      : '1px solid rgba(var(--rlm-border-rgba))',
-                  boxSizing: 'border-box',
+                  ...ghost,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 10px',
+                  border: coatFor(settings.color) === c
+                    ? '2px solid rgba(var(--rlm-accent-rgba))'
+                    : '2px solid rgba(var(--rlm-border-rgba))',
                 }}
-              />
+              >
+                <span style={{
+                  width: 18, height: 18, borderRadius: '50%',
+                  background: c.label === 'Calico'
+                    ? 'radial-gradient(circle at 25% 25%, #151515 30%, transparent 32%), radial-gradient(circle at 80% 75%, #e39d43 35%, #dcd8d0 37%)'
+                    : c.fur,
+                }} />
+                {c.label}
+              </button>
             ))}
           </div>
         </div>
