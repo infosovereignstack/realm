@@ -8,6 +8,7 @@ import type { PetMischief } from 'os/services/ship/pet/pet.service';
 
 import { PetIPC } from 'renderer/stores/ipc';
 
+import { HELPER_BOT_CSS, HelperBotSprite } from './HelperBotSprite';
 import { COATS, coatFor, KittyPose, KittySprite } from './KittySprite';
 import { GAMES, petStore } from './pet.store';
 
@@ -217,7 +218,14 @@ const PetAppPresenter = () => {
           title="Click to see what it can do"
           onClick={() => setShowcase((i) => i + 1)}
         >
-          <KittySprite color={settings.color} pose={pose} />
+          {petStore.helperBot ? (
+            <>
+              <style>{HELPER_BOT_CSS}</style>
+              <HelperBotSprite pose={pose} />
+            </>
+          ) : (
+            <KittySprite color={settings.color} pose={pose} />
+          )}
         </div>
         <div style={{ flex: 1 }}>
           <h2 style={{ margin: 0 }}>{settings.name}</h2>

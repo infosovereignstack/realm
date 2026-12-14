@@ -207,6 +207,29 @@ export class PetService extends AbstractService<PetUpdate> {
     }
   }
 
+  /**
+   * A ready-made character sheet from Glurff on our own ship, as a data URL;
+   * null when Glurff isn't installed. Helper Bot is drawn from it. Realm
+   * ships none of Glurff's art (its Minifantasy licence forbids passing it
+   * on): it shows the copy the ship already serves, as Glurff itself does.
+   * Fetched here because the ship only serves it with our cookie.
+   */
+  public async glurffSheet(key: string): Promise<string | null> {
+    if (!/^[a-z0-9-]{1,80}$/.test(key)) return null;
+    try {
+      const res = await this._conduit().getPath(
+        `/apps/glurff/characters/premade/${key}.png`
+      );
+      if (!res?.ok || !String(res.headers.get('content-type')).startsWith('image/png')) {
+        return null;
+      }
+      const bytes = Buffer.from(await res.arrayBuffer());
+      return `data:image/png;base64,${bytes.toString('base64')}`;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /** Tell Tlon's %activity a DM or group DM has been read. */
   public async markRead(source: string) {
     const [kind, id] = source.split('/');

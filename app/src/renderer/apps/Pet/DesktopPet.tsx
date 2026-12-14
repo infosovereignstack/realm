@@ -22,6 +22,7 @@ import {
   MOUSE_WIDTH,
   MouseSprite,
 } from './KittySprite';
+import { HELPER_BOT_CSS, HelperBotSprite } from './HelperBotSprite';
 import { chatPreview, GAMES, PetCard, petStore, PetSticky } from './pet.store';
 import { Activity, PetBrain, PetHooks, PetSound, PetView } from './petBrain';
 
@@ -104,6 +105,22 @@ const SOUNDS: Record<PetSound, () => void> = {
       osc.connect(g).connect(a.destination);
       osc.start(t);
       osc.stop(t + 0.13);
+    });
+  },
+  // Helper Bot: two quick square-wave bleeps, a little too loud
+  beep: () => {
+    const a = ctx();
+    [0, 0.11].forEach((d, i) => {
+      const t = a.currentTime + d;
+      const osc = a.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(i ? 1320 : 990, t);
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      osc.connect(g).connect(a.destination);
+      osc.start(t);
+      osc.stop(t + 0.1);
     });
   },
   hiss: () => {
@@ -224,12 +241,24 @@ const CardIcon = ({ kind }: { kind: PetCard['kind'] }) =>
     </svg>
   );
 
-const Bubble = ({ text, facing }: { text: string; facing: 1 | -1 }) => (
+const Bubble = ({
+  text,
+  facing,
+  above = false,
+}: {
+  text: string;
+  facing: 1 | -1;
+  /** centred over the head (Helper Bot) rather than off to one side */
+  above?: boolean;
+}) => (
   <div
     style={{
       position: 'absolute',
-      bottom: KITTY_HEIGHT - 4,
-      left: facing === 1 ? 64 : -60,
+      bottom: KITTY_HEIGHT + (above ? 6 : -4),
+      left: above ? '50%' : facing === 1 ? 64 : -60,
+      transform: above ? 'translateX(-50%)' : undefined,
+      textAlign: above ? 'center' : undefined,
+      border: above ? '2px solid #4a5361' : undefined,
       maxWidth: 230,
       width: 'max-content',
       padding: '6px 10px',
@@ -254,6 +283,7 @@ const PetActor = ({
   root,
   color,
   name,
+  helper = false,
 }: {
   brain: PetBrain;
   view: PetView;
@@ -261,6 +291,7 @@ const PetActor = ({
   root: () => HTMLElement | null;
   color: string;
   name: string;
+  helper?: boolean;
 }) => (
   <div
     data-pet-actor=""
@@ -293,22 +324,31 @@ const PetActor = ({
     }
     onDoubleClick={() => brain.shoo()}
   >
-    <div
-      style={{
-        transform: view.facing === -1 ? 'scaleX(-1)' : undefined,
-        width: '100%',
-        height: '100%',
-      }}
-    >
-      <KittySprite
-        color={color}
+    {helper ? (
+      // never mirrored, so its label stays readable; the eyes still turn
+      <HelperBotSprite
         pose={view.pose}
-        walkDistance={brain.walkDistance}
-        carry={view.carry}
-        style={{ pointerEvents: 'auto' }}
+        facing={view.facing}
+        style={{ pointerEvents: 'auto', ['--f' as any]: view.facing }}
       />
-    </div>
-    {view.bubble && <Bubble text={view.bubble} facing={view.facing} />}
+    ) : (
+      <div
+        style={{
+          transform: view.facing === -1 ? 'scaleX(-1)' : undefined,
+          width: '100%',
+          height: '100%',
+        }}
+      >
+        <KittySprite
+          color={color}
+          pose={view.pose}
+          walkDistance={brain.walkDistance}
+          carry={view.carry}
+          style={{ pointerEvents: 'auto' }}
+        />
+      </div>
+    )}
+    {view.bubble && <Bubble text={view.bubble} facing={view.facing} above={helper} />}
   </div>
 );
 
@@ -620,7 +660,7 @@ const DesktopPetPresenter = () => {
         overflow: 'hidden',
       }}
     >
-      <style>{MOUSE_CSS + DESKTOP_CSS}</style>
+      <style>{MOUSE_CSS + DESKTOP_CSS + HELPER_BOT_CSS}</style>
       {petStore.stickies.map((s) => (
         <div
           key={s.key}
@@ -808,6 +848,7 @@ const DesktopPetPresenter = () => {
           root={() => rootRef.current}
           color={petStore.settings.color}
           name={petStore.settings.name}
+          helper={petStore.helperBot}
         />
       )}
     </div>

@@ -54,6 +54,8 @@ export type PetSticky = {
   flag?: string;
 };
 
+export const HELPER_BOT_SHIP = '~disden-talhes';
+
 const VISIT_COOLDOWN = 60 * 1000;
 const MAX_CARDS = 4;
 const MAX_STICKIES = 3;
@@ -131,6 +133,18 @@ class PetStore {
 
   get settings(): PetSettings {
     return this.state?.settings ?? DEFAULT_SETTINGS;
+  }
+
+  /**
+   * ~disden-talhes's pet is always Helper Bot. Anyone else gets it by
+   * naming their pet "Helper Bot", which is how we try it out.
+   */
+  get helperBot() {
+    return (
+      // however the account stored it: with or without the ~
+      `~${this.our.trim().toLowerCase().replace(/^~/, '')}` === HELPER_BOT_SHIP ||
+      this.settings.name.trim().toLowerCase() === 'helper bot'
+    );
   }
 
   /** Is our own pet on the desktop? */

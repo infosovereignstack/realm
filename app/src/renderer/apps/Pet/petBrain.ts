@@ -1,6 +1,7 @@
 import type { PetMischief } from 'os/services/ship/pet/pet.service';
 
 import { KITTY_HEIGHT, KITTY_WIDTH, KittyCarry, KittyPose } from './KittySprite';
+import { HELPER_BOT_LINES } from './HelperBotSprite';
 import type { PetDelivery, PetSticky } from './pet.store';
 import { petStore } from './pet.store';
 
@@ -17,7 +18,7 @@ export type PetView = {
   mouse: boolean;
 };
 
-export type PetSound = 'meow' | 'purr' | 'chirp' | 'hiss';
+export type PetSound = 'meow' | 'purr' | 'chirp' | 'hiss' | 'beep';
 
 /** What the brain needs from Realm, supplied by the desktop. */
 export type PetHooks = {
@@ -55,13 +56,73 @@ export type Activity =
   | 'perch'
   | 'bat'
   | 'sticky'
-  | 'comic';
+  | 'comic'
+  | 'pester'
+  | 'tip'
+  | 'block';
 
 const WEIGHTS: Record<PetMischief, Record<Activity, number>> = {
-  calm: { wander: 2, sit: 3, loaf: 3, nap: 3, stretch: 1, purr: 1.5, zoomies: 0.2, mouse: 0.3, pounce: 0.2, perch: 1, bat: 0, sticky: 0, comic: 0 },
-  playful: { wander: 3, sit: 2, loaf: 1.5, nap: 1, stretch: 1, purr: 1, zoomies: 1, mouse: 1, pounce: 1, perch: 1, bat: 0.8, sticky: 0.5, comic: 0 },
-  chaotic: { wander: 3, sit: 1, loaf: 0.6, nap: 0.4, stretch: 0.6, purr: 0.5, zoomies: 2, mouse: 1.5, pounce: 1.6, perch: 1, bat: 1.6, sticky: 1.2, comic: 0.6 },
+  calm: { wander: 2, sit: 3, loaf: 3, nap: 3, stretch: 1, purr: 1.5, zoomies: 0.2, mouse: 0.3, pounce: 0.2, perch: 1, bat: 0, sticky: 0, comic: 0, pester: 0, tip: 0, block: 0 },
+  playful: { wander: 3, sit: 2, loaf: 1.5, nap: 1, stretch: 1, purr: 1, zoomies: 1, mouse: 1, pounce: 1, perch: 1, bat: 0.8, sticky: 0.5, comic: 0, pester: 0, tip: 0, block: 0 },
+  chaotic: { wander: 3, sit: 1, loaf: 0.6, nap: 0.4, stretch: 0.6, purr: 0.5, zoomies: 2, mouse: 1.5, pounce: 1.6, perch: 1, bat: 1.6, sticky: 1.2, comic: 0.6, pester: 0, tip: 0, block: 0 },
 };
+
+// Helper Bot (see pet.store helperBot): no naps, lots of help.
+const HELPER_WEIGHTS: Record<Activity, number> = {
+  wander: 2, sit: 0, loaf: 0, nap: 0, stretch: 0, purr: 0, zoomies: 0.6, mouse: 0,
+  pounce: 0, perch: 1, bat: 1, sticky: 0, comic: 0, pester: 3, tip: 2, block: 2,
+};
+
+export const HELPER_LINES = [
+  "It looks like you're trying to use Realm. Would you like help?",
+  "Hi! I'm Helper Bot! I'm here to help!",
+  'Did you know? You can click things to open them!',
+  'I noticed you moved your mouse. Great job!',
+  'Are you sure you want to do that?',
+  "Need help? I'll just stand here in case.",
+  'Reminder: drink water!',
+  "I'm helping!",
+  'Just checking in!',
+  'Hey.',
+  'Hey. Hey. Hey.',
+  'Beep boop. Helping.',
+  "You haven't asked me for help in a while. Everything OK?",
+  'Tip: Have you tried turning your ship off and on again?',
+  'Tip: tips are great.',
+  'Would you like to hear a tip? That was it.',
+  "It looks like you're reading. Want me to stand in front of it?",
+  'Your ship is looking very sovereign today.',
+  'Have you considered installing Glurff?',
+  "I'm not in your way, am I? Great!",
+  "Fun fact: I'm always watching. To help!",
+  'Remember to take breaks! Not from me, though.',
+  'Ping!',
+  'Did you mean to do that? I can help you undo it. I cannot.',
+  "If you need anything, I'll be right here. Right here.",
+  "Loading helpfulness… 3%",
+];
+
+const HELPER_CLICKED = [
+  'You clicked me! Need help?',
+  "Hi! You found me! I wasn't hiding.",
+  'Ow. Helpfully.',
+  'Thanks for clicking! Here is a tip: clicking is fun.',
+  "That's my HELP button. I am the HELP button.",
+];
+
+const HELPER_STARTLED = [
+  "Whoa! It looks like you're opening an app. Want help?",
+  'Ooh, what was that? Can I help?',
+  "Wait for me! I'm helping!",
+];
+
+const HELPER_SHOOED = [
+  "I'll be right back!",
+  "OK! I'll be back in a moment!",
+  "Leaving! (I'm coming back.)",
+];
+
+const oneOf = <T,>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)];
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -130,6 +191,8 @@ export class PetBrain {
   private frame = 0;
   private last = 0;
   private bubbleTimer: any = null;
+  private chatterTimer: any = null;
+  private nextChatter = 0;
 
   constructor(
     private mode: 'home' | 'visitor',
@@ -147,11 +210,32 @@ export class PetBrain {
     this.last = performance.now();
     this.frame = requestAnimationFrame(this.tick);
     this.loop();
+    // Helper Bot can't keep quiet, whatever it's doing
+    this.chatterTimer = setInterval(() => this.chatter(), 1000);
+  }
+
+  private get helper() {
+    return this.mode === 'home' && petStore.helperBot;
+  }
+
+  private chatter() {
+    if (!this.helper || !this.view.visible || this.held || this.view.bubble) return;
+    if (Date.now() < this.nextChatter) return;
+    this.nextChatter = Date.now() + rand(5000, 12000);
+    // its own line from Glurff, half the time
+    this.helpSay(Math.random() < 0.5 ? oneOf(HELPER_BOT_LINES) : oneOf(HELPER_LINES));
+  }
+
+  /** Helper Bot talks: a beep and a bubble that stays long enough to read. */
+  private helpSay(text: string) {
+    this.hooks.sound('beep');
+    this.say(text, Math.max(2600, text.length * 75));
   }
 
   stop() {
     this.dead = true;
     cancelAnimationFrame(this.frame);
+    clearInterval(this.chatterTimer);
     this.interrupt();
     this.comicOff();
   }
@@ -354,6 +438,11 @@ export class PetBrain {
   }
 
   private async meow(text = 'Meow!') {
+    if (this.helper) {
+      this.helpSay(text === 'Meow!' || text.startsWith('Mrr') ? oneOf(HELPER_LINES) : text);
+      await this.sleep(500);
+      return;
+    }
     this.hooks.sound('meow');
     this.say(text, Math.max(1400, text.length * 70));
     await this.sleep(500);
@@ -473,6 +562,10 @@ export class PetBrain {
       await this.deliver(delivery);
       return;
     }
+    if (this.helper) {
+      await this.activity(pick(HELPER_WEIGHTS));
+      return;
+    }
     let next = pick(WEIGHTS[petStore.settings.mischief]);
     if (next === 'comic' && Date.now() - this.lastComic < COMIC_COOLDOWN) {
       next = 'zoomies';
@@ -585,6 +678,16 @@ export class PetBrain {
 
   private async alarmed() {
     this.mouseAway();
+    if (this.helper) {
+      this.pose('alarmed');
+      this.helpSay(oneOf(HELPER_STARTLED));
+      await this.sleep(900);
+      // ...and comes over to help
+      if (this.pointer) await this.moveTo(this.pointer.x + 80, this.clampY(this.pointer.y + 60), RUN);
+      this.pose('bat');
+      await this.sleep(1800);
+      return;
+    }
     this.pose('alarmed');
     this.hooks.sound('hiss');
     this.say('!', 900);
@@ -601,6 +704,13 @@ export class PetBrain {
   }
 
   private async petted() {
+    if (this.helper) {
+      this.pose('bat');
+      this.helpSay(oneOf(HELPER_CLICKED));
+      await this.sleep(2600);
+      this.pose('stand');
+      return;
+    }
     if (this.view.pose === 'sleep' || this.view.pose === 'loaf') {
       this.pose('stretch');
       await this.sleep(1300);
@@ -668,7 +778,82 @@ export class PetBrain {
         return this.bringSticky();
       case 'comic':
         return this.comicSans();
+      case 'pester':
+        return this.pester();
+      case 'tip':
+        return this.tip();
+      case 'block':
+        return this.block();
     }
+  }
+
+  private clampY(y: number) {
+    const b = this.band();
+    return clamp(y, b.top, b.bottom);
+  }
+
+  /** Helper Bot: follow the pointer around, offering help. */
+  private async pester() {
+    const b = this.band();
+    const until = Date.now() + rand(8000, 16000);
+    while (Date.now() < until) {
+      const p = this.pointer;
+      if (!p) return;
+      const side = this.x < p.x ? -1 : 1;
+      const x = clamp(p.x + side * 90, W / 2, b.width - W / 2);
+      const y = this.clampY(p.y + 70);
+      if (Math.hypot(x - this.x, y - this.y) > 40) {
+        this.pose(Math.hypot(x - this.x, y - this.y) > 300 ? 'run' : 'walk');
+        this.target = { x, y, speed: Math.hypot(x - this.x, y - this.y) > 300 ? RUN : 140 };
+        this.face(x - this.x);
+      } else {
+        this.target = null;
+        this.face(p.x - this.x);
+        this.pose('stand');
+      }
+      await this.sleep(150);
+    }
+    this.target = null;
+    this.pose('bat');
+    this.helpSay(oneOf(["OK, I'll let you work. For now.", 'Need anything else?', 'Glad I could help!']));
+    await this.sleep(2000);
+  }
+
+  /** Helper Bot: march to the middle, wave, share a tip. */
+  private async tip() {
+    await this.trot();
+    this.pose('bat');
+    this.helpSay(oneOf(HELPER_LINES));
+    await this.sleep(3500);
+    this.pose('stand');
+    await this.sleep(rand(1500, 3000));
+  }
+
+  /** Helper Bot: stand right in the middle of whatever you're looking at. */
+  private async block() {
+    const o = this.hooks.origin();
+    const wins = Array.from(
+      document.querySelectorAll<HTMLElement>('[id^="app-window-"]')
+    ).filter((w) => w.getBoundingClientRect().width > 200);
+    if (!wins.length) return this.tip();
+    // the window on top is the one being used
+    const win = wins.reduce((a, w) =>
+      Number(getComputedStyle(w).zIndex || 0) >= Number(getComputedStyle(a).zIndex || 0) ? w : a
+    );
+    const r = win.getBoundingClientRect();
+    const x = r.left - o.left + r.width / 2 + rand(-60, 60);
+    const y = this.clampY(r.top - o.top + r.height / 2 + H / 2);
+    // hurries over, so it's there before you've started
+    await this.moveTo(x, y, 140);
+    this.face(this.pointer ? this.pointer.x - this.x : 1);
+    this.helpSay(oneOf([
+      "I'm not in your way, am I? Great!",
+      "It looks like you're working. I'll watch!",
+      "Don't mind me!",
+      'What are we looking at?',
+    ]));
+    this.pose('stand');
+    await this.sleep(rand(6000, 12000));
   }
 
   private async nap(ms?: number) {
@@ -965,6 +1150,14 @@ export class PetBrain {
 
   shoo() {
     if (this.mode === 'visitor') return;
+    if (this.helper) {
+      // it doesn't stay gone for long
+      this.shooUntil = Date.now() + 8 * 1000;
+      this.interrupt();
+      this.pose('alarmed');
+      this.helpSay(oneOf(HELPER_SHOOED));
+      return;
+    }
     this.shooUntil = Date.now() + 30 * 1000;
     this.interrupt();
     this.pose('alarmed');
@@ -976,6 +1169,10 @@ export class PetBrain {
     this.held = true;
     this.interrupt();
     this.set({ pose: 'held', bubble: null });
+    if (this.helper) {
+      this.helpSay(oneOf(['Wheee!', 'Where are we going? I can help!', 'Put me down! Actually, keep going.']));
+      return;
+    }
     this.hooks.sound('meow');
   }
 
