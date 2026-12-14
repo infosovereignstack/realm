@@ -59,7 +59,12 @@ const AppWindowManagerPresenter = () => {
     <motion.div
       id={id}
       animate={{
-        display: shellStore.isHomePaneOpen ? 'none' : 'block',
+        // The full-screen home pane hides the windows; the start menu
+        // opens on top of them.
+        display:
+          shellStore.isHomePaneOpen && shellStore.appLauncher !== 'start'
+            ? 'none'
+            : 'block',
       }}
       style={{
         padding: '8px',

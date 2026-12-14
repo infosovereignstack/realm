@@ -89,10 +89,21 @@ const StartMenuPresenter = () => {
       if (target.closest?.('[data-realm-button]')) return;
       if (!ref.current?.contains(target)) shellStore.closeHomePane();
     };
+    // A click inside an open app's page never reaches this document; Realm
+    // just loses focus to the page's webview.
+    const onBlur = () => {
+      setTimeout(() => {
+        if (document.activeElement?.tagName === 'WEBVIEW') {
+          shellStore.closeHomePane();
+        }
+      });
+    };
     window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
     document.addEventListener('mousedown', onDown);
     return () => {
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('mousedown', onDown);
     };
   }, []);
