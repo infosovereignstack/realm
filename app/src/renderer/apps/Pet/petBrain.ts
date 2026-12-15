@@ -524,7 +524,7 @@ export class PetBrain {
 
   private hidden() {
     return (
-      !petStore.active || Date.now() < this.shooUntil || this.hooks.shouldHide()
+      !petStore.onDesktop || Date.now() < this.shooUntil || this.hooks.shouldHide()
     );
   }
 

@@ -141,10 +141,21 @@ class PetStore {
    */
   get helperBot() {
     return (
-      // however the account stored it: with or without the ~
-      `~${this.our.trim().toLowerCase().replace(/^~/, '')}` === HELPER_BOT_SHIP ||
+      this.helperShip ||
       this.settings.name.trim().toLowerCase() === 'helper bot'
     );
+  }
+
+  /** Signed in as HELPER_BOT_SHIP (however the account stored it: with or without the ~). */
+  get helperShip() {
+    return (
+      `~${this.our.trim().toLowerCase().replace(/^~/, '')}` === HELPER_BOT_SHIP
+    );
+  }
+
+  /** Should the home pet be on the desktop? Helper Bot comes even when the pet is off. */
+  get onDesktop() {
+    return this.active || this.helperShip;
   }
 
   /** Is our own pet on the desktop? */
