@@ -72,6 +72,7 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
   private viewRadius = 0;
   private networkSync: Promise<void> | null = null;
   private resyncAgain = false;
+  private hereTimer: any = null;
 
   async init() {
     //insert all the words/votes/definitions/sentences in our local sqlite database
@@ -95,6 +96,12 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
         onError: () => log.warn('lexicon: %pals watch refused', path),
       });
     }
+    conduit.watch({
+      app: 'realm-here',
+      path: '/updates',
+      onEvent: () => this._onRealmHere(),
+      onError: () => log.warn('lexicon: %realm-here watch refused'),
+    });
     this._syncNetwork();
     return;
   }
@@ -759,21 +766,63 @@ class LexiconService extends AbstractService<LexiconUpdateType> {
     hops.delete(our);
     this.network = hops;
 
-    // Share our path with the whole network, and only with it.
-    const peers = (state.peers ?? [])
+    // Share our path with the ships of the network that run Realm, and
+    // only with them. Bedrock tells every peer about every other one, so
+    // a ship without Realm would only pile up messages it can't take.
+    const peers: string[] = (state.peers ?? [])
       .filter((p: any) => p.path === ourPath && p.ship !== our)
       .map((p: any) => sig(p.ship));
-    for (const ship of hops.keys()) {
-      if (!peers.includes(ship)) {
-        await this._poke({ 'add-peer': { path: ourPath, ship, role: 'member' } });
+    const here = await this._realmShips(Array.from(new Set([...hops.keys(), ...peers])));
+    if (here) {
+      // Peers that don't run Realm, or that we can't tell about and that
+      // left the network, go quietly: nothing is sent to them.
+      const drop = peers.filter(
+        (s) => here[s] === false || (!hops.has(s) && here[s] !== true)
+      );
+      if (drop.length) {
+        await this._poke({ 'drop-peers': { path: ourPath, ships: drop } });
       }
-    }
-    for (const ship of peers) {
-      if (!hops.has(ship)) {
-        await this._poke({ 'kick-peer': { path: ourPath, ship } });
+      // Realm ships that left the network are told, as before.
+      for (const ship of peers) {
+        if (!hops.has(ship) && here[ship] === true) {
+          await this._poke({ 'kick-peer': { path: ourPath, ship } });
+        }
       }
+      for (const ship of hops.keys()) {
+        if (here[ship] === true && !peers.includes(ship)) {
+          await this._poke({ 'add-peer': { path: ourPath, ship, role: 'member' } });
+        }
+      }
+    } else {
+      log.warn('lexicon: %realm-here did not answer; not changing who we share with');
     }
     this.sendUpdate({ type: 'lexicon-network', payload: this.getNetwork() });
+  }
+
+  /**
+   * Which of these ships run Realm, as far as %realm-here knows yet:
+   * true, false, or missing while it is still asking (it reads each
+   * ship's marker by remote scry, at most weekly, without messaging it;
+   * each answer comes on /updates and syncs the network again).
+   * Null when %realm-here isn't there (an older realm desk).
+   */
+  private async _realmShips(ships: string[]): Promise<Record<string, boolean> | null> {
+    const conduit = APIConnection.getInstance().conduit;
+    try {
+      if (ships.length) {
+        await conduit.poke({ app: 'realm-here', mark: 'json', json: { probe: ships } });
+      }
+      const res = await conduit.scry({ app: 'realm-here', path: '/ships' });
+      return res && typeof res === 'object' ? res : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** %realm-here learned about a ship: sync once things settle. */
+  private _onRealmHere() {
+    clearTimeout(this.hereTimer);
+    this.hereTimer = setTimeout(() => this._syncNetwork(), 5000);
   }
   _getPath(path: string) {
     // fetch from db all the rows lexicon needs at the given path

@@ -23,10 +23,11 @@
   ::
   ++  on-init
     ^-  (quip card _this)
+    ::  Holium's ~hostyv published the bulletin; it is gone, so we no
+    ::  longer subscribe (a %set-provider still can).
     =.  provider.state  ~hostyv
     =.  spaces.state    ~
-    :_  this
-    [%pass /updates %agent [provider.state dap.bowl] %watch /updates]~
+    `this
   ::
   ++  on-save  !>(state)
   ::
@@ -34,7 +35,13 @@
     |=  ole=vase
     ^-  (quip card _this)
     =/  old=state-0  !<(state-0 ole)
-    `this(state old)
+    ::  stop waiting on ~hostyv, which is gone
+    :_  this(state old)
+    ?.  ?&  =(~hostyv provider.old)
+            (~(has by wex.bowl) [/updates provider.old dap.bowl])
+        ==
+      ~
+    [%pass /updates %agent [provider.old dap.bowl] %leave ~]~
   ::
   ++  on-poke
     |=  [=mark =vase]

@@ -989,6 +989,29 @@
 
   [cards state]
 ::
+++  drop-peers
+::  remove peers from a path we host, quietly: no %delete-path to them and
+::  no %handle-changes to the rest. For peers that never had bedrock to
+::  receive the path in the first place; only our clients hear about it.
+::bedrock &db-action [%drop-peers /example ~[~fed ~bus]]
+  |=  [[=path ships=(list ship)] state=state-2 =bowl:gall]
+  ^-  (quip card state-2)
+  ?>  =(our.bowl src.bowl)
+  =/  path-row=path-row    (~(got by paths.state) path)
+  ?>  =(host.path-row our.bowl)
+  =/  drop=(set ship)      (~(del in (silt ships)) our.bowl)
+  =/  old=(list peer)      (~(got by peers.state) path)
+  =/  gone=(list peer)     (skim old |=(p=peer (~(has in drop) ship.p)))
+  ?~  gone  `state
+  =.  updated-at.path-row  now.bowl
+  =.  paths.state          (~(put by paths.state) path path-row)
+  =.  peers.state
+    (~(put by peers.state) path (skip old |=(p=peer (~(has in drop) ship.p))))
+  =/  changes=db-changes
+    (turn `(list peer)`gone |=(p=peer [%del-peer path ship.p now.bowl]))
+  :_  state
+  [%give %fact [/db /db/common (weld /path path) ~] db-changes+!>(changes)]~
+::
 ++  get-path
   |=  [[=path-row peers=ship-roles] state=state-2 =bowl:gall]
   ^-  (quip card state-2)
@@ -1743,6 +1766,7 @@
       %-  of
       :~  [%add-peer add-peer]
           [%kick-peer kick-peer]
+          [%drop-peers drop-peers]
           [%create-path create-path]
           [%create-from-space de-create-from-space]
           [%edit-path create-path]
@@ -1794,6 +1818,12 @@
       %-  ot
       :~  [%path pa]
           [%ship de-ship]
+      ==
+    ::
+    ++  drop-peers
+      %-  ot
+      :~  [%path pa]
+          [%ships (ar de-ship)]
       ==
     ::
     ++  remove

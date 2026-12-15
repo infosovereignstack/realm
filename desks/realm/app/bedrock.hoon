@@ -132,6 +132,8 @@
         (add-peer:db +.act state bowl)
       %kick-peer
         (kick-peer:db +.act state bowl)
+      %drop-peers
+        (drop-peers:db +.act state bowl)
       %keep-alive
         (keep-alive:db +.act state bowl)
 

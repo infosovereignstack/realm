@@ -10,4 +10,5 @@
     %api-store
     %passport
     %realm-profile
+    %realm-here
 ==

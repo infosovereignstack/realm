@@ -89,7 +89,11 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     conduit.watch({
       app: 'groups',
       path: '/v1/groups',
-      onEvent: () => this._syncList(),
+      // members come and go all day in big groups; refresh once things settle
+      onEvent: () => {
+        this.unknownNests.clear();
+        this._syncListSoon();
+      },
       onError: this._onError,
     });
     await this._syncList();
@@ -145,6 +149,21 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     }
   }
 
+  // Channels we heard from that no group of ours lists, already looked for.
+  private unknownNests = new Set<string>();
+  /** A channel we don't know: look for it once, not on every message. */
+  private _unknownNest(nest: string) {
+    if (this.unknownNests.has(nest)) return;
+    this.unknownNests.add(nest);
+    this._syncListSoon();
+  }
+
+  private syncTimer: any = null;
+  private _syncListSoon() {
+    clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => this._syncList(), 3000);
+  }
+
   private _syncList(): Promise<void> {
     if (!this.listSync) {
       this.listSync = this._doSyncList().finally(() => {
@@ -175,7 +194,9 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     }
 
     let groups: Record<string, any> | undefined;
-    for (const p of ['/v3/groups', '/v2/groups', '/groups']) {
+    // The light lists leave out every group's members, which we don't use
+    // and which in big groups is most of the work.
+    for (const p of ['/v2/light/groups', '/v1/light/groups', '/groups/light', '/v3/groups']) {
       groups = await this._scry('groups', p);
       if (groups && typeof groups === 'object') break;
     }
@@ -342,7 +363,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     }
     const group = this.nestGroup.get(whom.nest);
     if (!group) {
-      this._syncList();
+      this._unknownNest(whom.nest);
       return null;
     }
     return channelPath(group, whom.nest);
@@ -616,7 +637,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     if (!nest?.startsWith('chat/') || !response) return;
     const group = this.nestGroup.get(nest);
     if (!group) {
-      this._syncList();
+      this._unknownNest(nest);
       return;
     }
     const whom: Whom = { kind: 'channel', nest, group };
