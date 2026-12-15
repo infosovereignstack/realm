@@ -1,0 +1,451 @@
+package io.github.infosovereignstack.realm;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * One connection to the user's ship over Eyre's HTTP API: log in with the
+ * access code, scry, poke, and a channel whose subscriptions survive
+ * reconnects. The app's UI and the background service share it, so the
+ * ship sees a single client.
+ */
+public class ShipClient {
+    private static final String TAG = "RealmShip";
+    private static ShipClient instance;
+
+    public interface Listener {
+        /** A fact on one of our subscriptions. */
+        void onFact(String app, String path, JSONObject json);
+
+        /** connected, connecting, offline or logged-out */
+        void onStatus(String status);
+    }
+
+    private final SharedPreferences prefs;
+    private final Secrets secrets;
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+
+    private String url;
+    private String ship;
+    private String cookie;
+
+    // the channel
+    private String channelId;
+    private final AtomicInteger nextId = new AtomicInteger(1);
+    private volatile int lastEventId = 0;
+    private volatile int lastAcked = 0;
+    private volatile Thread reader;
+    private volatile boolean running = false;
+    private volatile String status = "offline";
+    // subscription key "app path" -> current channel id of the subscription
+    private final Map<String, Integer> subs = new ConcurrentHashMap<>();
+    private final Map<Integer, String> subKeys = new ConcurrentHashMap<>();
+    private final Map<Integer, CompletableFuture<Void>> pokes = new ConcurrentHashMap<>();
+
+    public static synchronized ShipClient get(Context ctx) {
+        if (instance == null) instance = new ShipClient(ctx.getApplicationContext());
+        return instance;
+    }
+
+    private ShipClient(Context ctx) {
+        prefs = ctx.getSharedPreferences("ship", Context.MODE_PRIVATE);
+        secrets = new Secrets(ctx);
+        url = prefs.getString("url", null);
+        ship = prefs.getString("ship", null);
+        cookie = prefs.getString("cookie", null);
+    }
+
+    public void addListener(Listener l) { listeners.add(l); }
+    public void removeListener(Listener l) { listeners.remove(l); }
+    public String getShip() { return ship; }
+    public String getUrl() { return url; }
+    public String getStatus() { return status; }
+    public boolean isLoggedIn() { return ship != null && url != null && secrets.get("code") != null; }
+
+    private void setStatus(String s) {
+        if (s.equals(status)) return;
+        status = s;
+        for (Listener l : listeners) l.onStatus(s);
+    }
+
+    // ---------------------------------------------------------------
+    // login
+
+    /** Logs in with the access code; returns the ship's name. */
+    public synchronized String login(String rawUrl, String code) throws Exception {
+        String base = normalize(rawUrl);
+        String c = requestCookie(base, code);
+        String name = c.substring("urbauth-".length(), c.indexOf('='));
+        url = base;
+        ship = name;
+        cookie = c;
+        secrets.put("code", code.trim());
+        prefs.edit().putString("url", url).putString("ship", ship).putString("cookie", cookie).apply();
+        return name;
+    }
+
+    public synchronized void logout() {
+        stop();
+        subs.clear();
+        subKeys.clear();
+        url = null;
+        ship = null;
+        cookie = null;
+        secrets.remove("code");
+        prefs.edit().clear().apply();
+        setStatus("logged-out");
+    }
+
+    private static String normalize(String raw) {
+        String u = raw.trim();
+        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u;
+    }
+
+    private static String requestCookie(String base, String code) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + "/~/login").openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        byte[] body = ("password=" + URLEncoder.encode(code.trim(), "UTF-8")).getBytes(StandardCharsets.UTF_8);
+        try (OutputStream o = c.getOutputStream()) { o.write(body); }
+        int st = c.getResponseCode();
+        List<String> sets = c.getHeaderFields().get("Set-Cookie");
+        if (sets == null) sets = c.getHeaderFields().get("set-cookie");
+        c.disconnect();
+        if (sets != null) {
+            for (String s : sets) {
+                if (s.startsWith("urbauth-")) return s.split(";")[0];
+            }
+        }
+        if (st == 400 || st == 401 || st == 403 || st == 200) throw new Exception("code");
+        throw new Exception("unreachable");
+    }
+
+    /** A new cookie with the stored code, when the old one ran out. */
+    private synchronized void relogin() throws Exception {
+        String code = secrets.get("code");
+        if (code == null || url == null) throw new Exception("logged-out");
+        cookie = requestCookie(url, code);
+        prefs.edit().putString("cookie", cookie).apply();
+    }
+
+    // ---------------------------------------------------------------
+    // plain requests
+
+    private HttpURLConnection open(String method, String path) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url + path).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        if (cookie != null) c.setRequestProperty("Cookie", cookie);
+        return c;
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        if (in == null) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        return out.toString("UTF-8");
+    }
+
+    /** GET /~/scry/<app><path>.json; null when the ship has nothing there. */
+    public String scry(String app, String path) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = open("GET", "/~/scry/" + app + path + ".json");
+            int st = c.getResponseCode();
+            if (st == 403 && attempt == 0) {
+                c.disconnect();
+                relogin();
+                continue;
+            }
+            if (st >= 400) {
+                c.disconnect();
+                return null;
+            }
+            String body = readAll(c.getInputStream());
+            c.disconnect();
+            return body;
+        }
+        return null;
+    }
+
+    /** Sends channel actions, making the channel if it isn't there yet. */
+    private void put(JSONArray actions) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = open("PUT", "/~/channel/" + channelId);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(actions.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int st = c.getResponseCode();
+            c.disconnect();
+            if (st == 403 && attempt == 0) {
+                relogin();
+                continue;
+            }
+            if (st >= 400) throw new IOException("channel PUT " + st);
+            return;
+        }
+    }
+
+    /** Pokes an agent on our ship and waits for its ack. */
+    public void poke(String app, String mark, Object json) throws Exception {
+        ensureChannel();
+        int id = nextId.getAndIncrement();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        pokes.put(id, done);
+        JSONObject a = new JSONObject();
+        a.put("id", id);
+        a.put("action", "poke");
+        a.put("ship", ship.replace("~", ""));
+        a.put("app", app);
+        a.put("mark", mark);
+        a.put("json", json);
+        put(new JSONArray().put(a));
+        try {
+            done.get(30, TimeUnit.SECONDS);
+        } finally {
+            pokes.remove(id);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // subscriptions and the channel
+
+    /** Keeps a subscription open, across reconnects, until unsubscribed. */
+    public synchronized void subscribe(String app, String path) throws Exception {
+        String key = app + " " + path;
+        if (subs.containsKey(key)) return;
+        subs.put(key, 0);
+        // without a channel, the next ensureChannel subscribes it
+        if (isRunning()) sendSubscribe(key);
+    }
+
+    public void unsubscribe(String app, String path) {
+        String key = app + " " + path;
+        Integer id = subs.remove(key);
+        if (id == null || id == 0) return;
+        subKeys.remove(id);
+        try {
+            JSONObject a = new JSONObject();
+            a.put("id", nextId.getAndIncrement());
+            a.put("action", "unsubscribe");
+            a.put("subscription", id);
+            put(new JSONArray().put(a));
+        } catch (Exception e) {
+            Log.w(TAG, "unsubscribe", e);
+        }
+    }
+
+    private void sendSubscribe(String key) throws Exception {
+        String[] parts = key.split(" ", 2);
+        int id = nextId.getAndIncrement();
+        subs.put(key, id);
+        subKeys.put(id, key);
+        JSONObject a = new JSONObject();
+        a.put("id", id);
+        a.put("action", "subscribe");
+        a.put("ship", ship.replace("~", ""));
+        a.put("app", parts[0]);
+        a.put("path", parts[1]);
+        put(new JSONArray().put(a));
+    }
+
+    /** Opens the channel and its event stream, if they aren't open. */
+    public synchronized void ensureChannel() throws Exception {
+        if (running && reader != null && reader.isAlive()) return;
+        if (!isLoggedIn()) throw new Exception("logged-out");
+        setStatus("connecting");
+        if (cookie == null) relogin();
+        channelId = "realm-mobile-" + System.currentTimeMillis() + "-" + Math.round(Math.random() * 1e6);
+        lastEventId = 0;
+        lastAcked = 0;
+        subKeys.clear();
+        // eyre makes the channel on its first PUT: say hello, then subscribe
+        JSONObject hi = new JSONObject();
+        hi.put("id", nextId.getAndIncrement());
+        hi.put("action", "poke");
+        hi.put("ship", ship.replace("~", ""));
+        hi.put("app", "hood");
+        hi.put("mark", "helm-hi");
+        hi.put("json", "Realm on Android");
+        JSONArray first = new JSONArray().put(hi);
+        for (String key : new ArrayList<>(subs.keySet())) {
+            String[] parts = key.split(" ", 2);
+            int id = nextId.getAndIncrement();
+            subs.put(key, id);
+            subKeys.put(id, key);
+            JSONObject a = new JSONObject();
+            a.put("id", id);
+            a.put("action", "subscribe");
+            a.put("ship", ship.replace("~", ""));
+            a.put("app", parts[0]);
+            a.put("path", parts[1]);
+            first.put(a);
+        }
+        put(first);
+        running = true;
+        final String chan = channelId;
+        reader = new Thread(() -> readStream(chan), "realm-channel");
+        reader.start();
+    }
+
+    /** Closes the channel (the service reconnects when it wants to). */
+    public synchronized void stop() {
+        running = false;
+        Thread r = reader;
+        reader = null;
+        if (r != null) r.interrupt();
+        final String old = channelId;
+        channelId = null;
+        if (old != null && url != null) {
+            new Thread(() -> {
+                try {
+                    HttpURLConnection c = open("DELETE", "/~/channel/" + old);
+                    c.getResponseCode();
+                    c.disconnect();
+                } catch (Exception ignored) {
+                }
+            }).start();
+        }
+        setStatus("offline");
+    }
+
+    public boolean isRunning() {
+        return running && reader != null && reader.isAlive();
+    }
+
+    private void readStream(String chan) {
+        HttpURLConnection c = null;
+        try {
+            c = open("GET", "/~/channel/" + chan);
+            c.setRequestProperty("Accept", "text/event-stream");
+            // eyre sends a heartbeat every 20 s: silence means the link is dead
+            c.setReadTimeout(90000);
+            int st = c.getResponseCode();
+            if (st != 200) throw new IOException("channel GET " + st);
+            setStatus("connected");
+            BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder data = new StringBuilder();
+            int eventId = 0;
+            String line;
+            while (running && chan.equals(channelId) && (line = in.readLine()) != null) {
+                if (line.startsWith("id:")) {
+                    eventId = Integer.parseInt(line.substring(3).trim());
+                } else if (line.startsWith("data:")) {
+                    data.append(line.substring(5).trim());
+                } else if (line.isEmpty() && data.length() > 0) {
+                    handleEvent(eventId, data.toString());
+                    data.setLength(0);
+                }
+            }
+        } catch (Exception e) {
+            if (running) Log.w(TAG, "channel stream ended", e);
+        } finally {
+            if (c != null) c.disconnect();
+            synchronized (this) {
+                if (chan.equals(channelId)) {
+                    running = false;
+                    setStatus("offline");
+                }
+            }
+        }
+    }
+
+    private void handleEvent(int eventId, String raw) {
+        lastEventId = Math.max(lastEventId, eventId);
+        if (lastEventId - lastAcked >= 20) {
+            final int ack = lastEventId;
+            lastAcked = ack;
+            new Thread(() -> {
+                try {
+                    JSONObject a = new JSONObject();
+                    a.put("id", nextId.getAndIncrement());
+                    a.put("action", "ack");
+                    a.put("event-id", ack);
+                    put(new JSONArray().put(a));
+                } catch (Exception e) {
+                    Log.w(TAG, "ack", e);
+                }
+            }).start();
+        }
+        try {
+            JSONObject ev = new JSONObject(raw);
+            int id = ev.optInt("id");
+            String response = ev.optString("response");
+            switch (response) {
+                case "poke": {
+                    CompletableFuture<Void> f = pokes.get(id);
+                    if (f != null) {
+                        if (ev.has("err")) f.completeExceptionally(new Exception(ev.optString("err")));
+                        else f.complete(null);
+                    }
+                    break;
+                }
+                case "subscribe":
+                    if (ev.has("err")) {
+                        Log.w(TAG, "subscription refused: " + subKeys.get(id));
+                    }
+                    break;
+                case "diff": {
+                    String key = subKeys.get(id);
+                    if (key == null) break;
+                    String[] parts = key.split(" ", 2);
+                    Object json = ev.opt("json");
+                    JSONObject wrapped = json instanceof JSONObject ? (JSONObject) json : new JSONObject().put("value", json);
+                    for (Listener l : listeners) l.onFact(parts[0], parts[1], wrapped);
+                    break;
+                }
+                case "quit": {
+                    // the agent kicked us: subscribe again
+                    String key = subKeys.remove(id);
+                    if (key != null && subs.containsKey(key)) {
+                        new Thread(() -> {
+                            try {
+                                sendSubscribe(key);
+                            } catch (Exception e) {
+                                Log.w(TAG, "resubscribe", e);
+                            }
+                        }).start();
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "bad event", e);
+        }
+    }
+}

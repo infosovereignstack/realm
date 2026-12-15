@@ -1,0 +1,84 @@
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+
+/** The native bridge (android/.../ShipPlugin.java). */
+interface ShipPlugin {
+  session(): Promise<{
+    loggedIn: boolean;
+    ship: string | null;
+    url: string | null;
+    status: string;
+    launchChat: string | null;
+  }>;
+  login(o: { url: string; code: string }): Promise<{ ship: string }>;
+  logout(): Promise<void>;
+  scry(o: { app: string; path: string }): Promise<{ json: string | null }>;
+  poke(o: { app: string; mark: string; json: string }): Promise<void>;
+  subscribe(o: { app: string; path: string }): Promise<void>;
+  unsubscribe(o: { app: string; path: string }): Promise<void>;
+  setOpenChat(o: { chat: string | null }): Promise<void>;
+  notificationState(): Promise<NotificationState>;
+  allowNotifications(): Promise<NotificationState>;
+  allowBackground(): Promise<NotificationState>;
+  addListener(
+    event: 'fact',
+    fn: (e: { app: string; path: string; json: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(event: 'status', fn: (e: { status: string }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'open', fn: (e: { chat: string }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'appearance', fn: (e: { dark: boolean }) => void): Promise<PluginListenerHandle>;
+  appearance(): Promise<{ dark: boolean }>;
+}
+
+export type NotificationState = {
+  allowed: boolean;
+  unrestricted: boolean;
+  manufacturer: string;
+};
+
+export const Ship = registerPlugin<ShipPlugin>('Ship');
+
+export async function scry<T = any>(app: string, path: string): Promise<T | null> {
+  try {
+    const { json } = await Ship.scry({ app, path });
+    return json ? (JSON.parse(json) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function poke(app: string, mark: string, json: unknown) {
+  return Ship.poke({ app, mark, json: JSON.stringify(json) });
+}
+
+type FactFn = (json: any) => void;
+const handlers = new Map<string, Set<FactFn>>();
+let listening = false;
+
+/** Listens to a subscription on our ship; returns a function to stop. */
+export function watch(app: string, path: string, fn: FactFn): () => void {
+  const key = `${app} ${path}`;
+  if (!listening) {
+    listening = true;
+    Ship.addListener('fact', (e) => {
+      const set = handlers.get(`${e.app} ${e.path}`);
+      if (!set) return;
+      let json: any;
+      try {
+        json = JSON.parse(e.json);
+      } catch {
+        return;
+      }
+      set.forEach((f) => f(json));
+    });
+  }
+  let set = handlers.get(key);
+  if (!set) {
+    set = new Set();
+    handlers.set(key, set);
+    Ship.subscribe({ app, path }).catch(() => undefined);
+  }
+  set.add(fn);
+  return () => {
+    set!.delete(fn);
+  };
+}
