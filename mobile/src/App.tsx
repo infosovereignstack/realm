@@ -20,6 +20,8 @@ import { Login } from './Login';
 import { Inbox } from './Inbox';
 import { Chat } from './Chat';
 import { Settings } from './Settings';
+import { Call } from './Call';
+import { type CallState, adoptCall, initCalls, onCall, startCall } from './calls';
 
 type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings';
 
@@ -35,11 +37,22 @@ export default function App() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [loadingChat, setLoadingChat] = useState(false);
   const [notif, setNotif] = useState<NotificationState | null>(null);
+  /** the group whose channels are listed (the desktop's group → channels → chat) */
+  const [group, setGroup] = useState<string | null>(null);
+  const [call, setCall] = useState<CallState | null>(null);
+  const [canCall, setCanCall] = useState(false);
+  const callRef = useRef(call);
+  callRef.current = call;
+  const pendingCall = useRef<{ id: string; answer: boolean } | null>(null);
 
+  const previewsRef = useRef(previews);
+  previewsRef.current = previews;
   const convosRef = useRef(convos);
   convosRef.current = convos;
   const openRef = useRef(open);
   openRef.current = open;
+  const groupRef = useRef(group);
+  groupRef.current = group;
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const pendingOpen = useRef<string | null>(null);
@@ -54,8 +67,29 @@ export default function App() {
         ? list
             .map((c) => (c.path === path ? { ...c, recency: sent } : c))
             .sort((a, b) => Number(!!b.invited) - Number(!!a.invited) || b.recency - a.recency)
-        : list,
+        : list
     );
+  }, []);
+
+  const loadPreviews = useCallback(async (list: Convo[]) => {
+    for (const c of list) {
+      const [last] = (await loadHistory(c.path, 1)).slice(-1);
+      if (last) {
+        const who = last.author === getOur() ? 'You: ' : '';
+        const line = who + fragmentsText(last.fragments);
+        setPreviews((p) => ({ ...p, [c.path]: line }));
+        bump(c.path, last.sent);
+      }
+    }
+  }, []);
+
+  const openGroup = useCallback((flag: string) => {
+    setGroup(flag);
+    // the channels further down the list have no preview yet
+    const missing = convosRef.current.filter(
+      (c) => c.whom.kind === 'channel' && c.whom.group === flag && !previewsRef.current[c.path]
+    );
+    loadPreviews(missing);
   }, []);
 
   const refreshInbox = useCallback(async () => {
@@ -68,32 +102,35 @@ export default function App() {
         pendingOpen.current = null;
         if (c) openConvo(c);
       }
-      // a line of the newest message for the conversations on screen
-      const next: Record<string, string> = {};
-      for (const c of list.slice(0, 14)) {
-        if (c.invited) continue;
-        const [last] = (await loadHistory(c.path, 1)).slice(-1);
-        if (last) {
-          const who = last.author === getOur() ? 'You: ' : '';
-          next[c.path] = who + fragmentsText(last.fragments);
-          setPreviews((p) => ({ ...p, [c.path]: next[c.path] }));
-          bump(c.path, last.sent);
-        }
-      }
+      // a line of the newest message for the conversations near the top
+      await loadPreviews(list.filter((c) => !c.invited).slice(0, 20));
     } finally {
       setLoadingInbox(false);
     }
   }, []);
 
-  const start = useCallback(async (ship: string) => {
-    setOur(ship);
-    setScreen('inbox');
-    Ship.notificationState().then(setNotif).catch(() => undefined);
-    loadContacts().then(setContacts);
-    await refreshInbox();
-  }, [refreshInbox]);
+  const start = useCallback(
+    async (ship: string) => {
+      setOur(ship);
+      setScreen('inbox');
+      Ship.notificationState()
+        .then(setNotif)
+        .catch(() => undefined);
+      loadContacts().then(setContacts);
+      initCalls().then((ok) => {
+        setCanCall(ok);
+        const p = pendingCall.current;
+        pendingCall.current = null;
+        if (ok && p) adoptCall(p.id, p.answer);
+      });
+      await refreshInbox();
+    },
+    [refreshInbox]
+  );
 
   const openConvo = useCallback(async (c: Convo) => {
+    // back from a channel goes to its group's channel list
+    setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
     setMsgs([]);
     setScreen('chat');
@@ -123,17 +160,23 @@ export default function App() {
       setSaved({ ship: s.ship, url: s.url });
       setStatus(s.status);
       if (s.launchChat) pendingOpen.current = s.launchChat;
+      if (s.launchCall) pendingCall.current = { id: s.launchCall, answer: s.launchAnswer };
       if (s.loggedIn && s.ship) start(s.ship);
       else setScreen('login');
     });
     Ship.addListener('status', (e) => setStatus(e.status));
+    onCall(setCall);
+    Ship.addListener('call', (e) => adoptCall(e.id, e.answer));
     Ship.addListener('open', (e) => {
       const c = convosRef.current.find((x) => x.path === e.chat);
       if (c) openConvo(c);
       else pendingOpen.current = e.chat;
     });
     CapApp.addListener('backButton', () => {
-      if (screenRef.current === 'chat') closeConvo();
+      // a call stays on; back just leaves Realm
+      if (callRef.current && callRef.current.phase !== 'ended') CapApp.minimizeApp();
+      else if (screenRef.current === 'chat') closeConvo();
+      else if (screenRef.current === 'inbox' && groupRef.current) setGroup(null);
       else if (screenRef.current === 'settings') setScreen('inbox');
       else CapApp.minimizeApp();
     });
@@ -184,7 +227,9 @@ export default function App() {
             if (list.some((m) => m.id === msg.id)) return list.map((m) => (m.id === msg.id ? msg : m));
             // our own message came back: it replaces the one we drew while sending
             const text = fragmentsText(msg.fragments);
-            const pending = list.findIndex((m) => m.pending && m.author === msg.author && fragmentsText(m.fragments) === text);
+            const pending = list.findIndex(
+              (m) => m.pending && m.author === msg.author && fragmentsText(m.fragments) === text
+            );
             const rest = pending >= 0 ? list.filter((_, i) => i !== pending) : list;
             return [...rest, msg].sort((a, b) => a.sent - b.sent);
           });
@@ -209,6 +254,8 @@ export default function App() {
 
   const needsSetup = !!notif && (!notif.allowed || !notif.unrestricted);
 
+  const overlay = call ? <Call call={call} contacts={contacts} /> : null;
+
   if (screen === 'starting') return <div className="login" />;
   if (screen === 'login') {
     return (
@@ -223,47 +270,63 @@ export default function App() {
   }
   if (screen === 'settings') {
     return (
-      <Settings
-        contacts={contacts}
-        status={status}
-        url={saved.url}
-        onClose={() => setScreen('inbox')}
-        onChanged={setNotif}
-        onLoggedOut={() => {
-          setConvos([]);
-          setPreviews({});
-          setScreen('login');
-        }}
-      />
+      <>
+        <Settings
+          contacts={contacts}
+          status={status}
+          url={saved.url}
+          onClose={() => setScreen('inbox')}
+          onChanged={setNotif}
+          onLoggedOut={() => {
+            setGroup(null);
+            setConvos([]);
+            setPreviews({});
+            setScreen('login');
+          }}
+        />
+        {overlay}
+      </>
     );
   }
   if (screen === 'chat' && open) {
     return (
-      <Chat
-        convo={open}
-        msgs={msgs}
-        contacts={contacts}
-        loading={loadingChat}
-        onBack={closeConvo}
-        onSent={(m) => setMsgs((list) => [...list, m])}
-        onAccepted={() => {
-          const c = { ...open, invited: false };
-          setOpen(c);
-          setConvos((list) => list.map((x) => (x.path === c.path ? c : x)));
-        }}
-      />
+      <>
+        <Chat
+          convo={open}
+          msgs={msgs}
+          contacts={contacts}
+          loading={loadingChat}
+          onBack={closeConvo}
+          onSent={(m) => setMsgs((list) => [...list, m])}
+          onAccepted={() => {
+            const c = { ...open, invited: false };
+            setOpen(c);
+            setConvos((list) => list.map((x) => (x.path === c.path ? c : x)));
+          }}
+          onCall={
+            canCall && open.whom.kind === 'dm' ? () => startCall((open.whom as { ship: string }).ship) : undefined
+          }
+        />
+        {overlay}
+      </>
     );
   }
   return (
-    <Inbox
-      convos={convos}
-      contacts={contacts}
-      previews={previews}
-      status={status}
-      loading={loadingInbox}
-      needsSetup={needsSetup}
-      onOpen={openConvo}
-      onSettings={() => setScreen('settings')}
-    />
+    <>
+      <Inbox
+        convos={convos}
+        contacts={contacts}
+        previews={previews}
+        status={status}
+        loading={loadingInbox}
+        needsSetup={needsSetup}
+        group={group}
+        onOpen={openConvo}
+        onOpenGroup={openGroup}
+        onCloseGroup={() => setGroup(null)}
+        onSettings={() => setScreen('settings')}
+      />
+      {overlay}
+    </>
   );
 }

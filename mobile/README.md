@@ -1,8 +1,15 @@
 # Realm for Android
 
 Realm's chat (the messages window from the desktop task bar) as an Android app.
-It talks to your ship directly: Tlon DMs, group chats and channels, with
-notifications from the ship's own %activity agent. There is no push server.
+It talks to your ship directly: Tlon DMs, group DMs, and groups → channels → chat
+as on the desktop, with notifications from the ship's own %activity agent. There
+is no push server.
+
+- Attachments upload to the S3 storage set up in Tlon (%storage on the ship),
+  as the desktop's do (`S3Upload.java`).
+- Calls from a DM go over %trunk, with the desktop's 1:1 protocol (ring, one
+  whole offer, accept or reject, hangup), so phone and desktop can call each
+  other (`src/calls.ts`). `Calls.java` rings while Realm is closed.
 
 - `src/` — the screens (React): login, inbox, chat, settings. `src/tlon/tlon.ts`
   is a copy of the desktop app's file.
@@ -10,6 +17,8 @@ notifications from the ship's own %activity agent. There is no push server.
   - `ShipClient`: login and an Eyre channel kept open over HTTP.
   - `ShipService`: a foreground service that stays connected and posts notifications.
   - `ShipPlugin`: what the screens call.
+  - `Calls`: the call notification, ringing, and audio routing.
+  - `S3Upload`: SigV4 uploads to the ship's storage bucket.
 
 ## Build
 

@@ -1,10 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type Contact, type Convo, type Msg, acceptDm, getOur, react, send } from './data';
+import { type Attachment, type Contact, type Convo, type Msg, acceptDm, getOur, react, send } from './data';
+import { Ship } from './ship';
 import { ConvoAvatar, titleOf } from './Inbox';
 import { Avatar, Fragments, Icon, fragmentsText, nameOf, timeLabel } from './components';
 
 const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+const MAX_BYTES = 50 * 1024 * 1024;
+
+/** A file on its way into the message: uploading, uploaded, or failed. */
+type Pending = { key: string; name: string; preview: string | null; image: boolean; width?: number; height?: number; url?: string; error?: string };
 
 /** One conversation, like Realm's chat log. */
 export function Chat({
@@ -15,6 +20,7 @@ export function Chat({
   onBack,
   onSent,
   onAccepted,
+  onCall,
 }: {
   convo: Convo;
   msgs: Msg[];
@@ -23,6 +29,8 @@ export function Chat({
   onBack: () => void;
   onSent: (m: Msg) => void;
   onAccepted: () => void;
+  /** call this DM's pal over %trunk; absent where calls can't be made */
+  onCall?: () => void;
 }) {
   const our = getOur();
   const [text, setText] = useState('');
@@ -30,6 +38,10 @@ export function Chat({
   const [menu, setMenu] = useState<Msg | null>(null);
   const [viewer, setViewer] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [files, setFiles] = useState<Pending[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const uploading = files.some((f) => !f.url && !f.error);
+  const ready = files.filter((f) => f.url);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -52,9 +64,52 @@ export function Chat({
     return () => vv.removeEventListener('resize', onResize);
   }, []);
 
+  const pick = async (list: FileList | null) => {
+    if (!list) return;
+    setError('');
+    for (const file of Array.from(list)) {
+      const key = `${Date.now()}-${Math.random()}`;
+      const image = file.type.startsWith('image/');
+      const preview = image ? URL.createObjectURL(file) : null;
+      const item: Pending = { key, name: file.name || 'file', preview, image };
+      setFiles((fs) => [...fs, item]);
+      const update = (p: Partial<Pending>) => setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, ...p } : f)));
+      if (file.size > MAX_BYTES) {
+        update({ error: 'Too large (50 MB at most)' });
+        continue;
+      }
+      try {
+        const size = image && preview ? await measure(preview) : null;
+        const data = await base64(file);
+        const ext = (file.name.includes('.') ? file.name.split('.').pop() : file.type.split('/')[1]) ?? '';
+        const { url } = await Ship.upload({ data, contentType: file.type, ext: ext.toLowerCase().replace(/[^a-z0-9]/g, '') });
+        update({ url, width: size?.width, height: size?.height });
+      } catch (e: any) {
+        const msg =
+          e?.code === 'no-storage'
+            ? e?.message && e.message !== 'no-storage'
+              ? e.message
+              : 'To send files, set up S3 storage for your ship in Tlon’s settings (Storage).'
+            : e?.message || 'The upload failed.';
+        update({ error: 'Not uploaded' });
+        setError(msg);
+      }
+    }
+  };
+
+  const unpick = (key: string) =>
+    setFiles((fs) => {
+      const f = fs.find((x) => x.key === key);
+      if (f?.preview) URL.revokeObjectURL(f.preview);
+      return fs.filter((x) => x.key !== key);
+    });
+
   const submit = async () => {
     const body = text.trim();
-    if (!body) return;
+    if ((!body && !ready.length) || uploading) return;
+    const attachments: Attachment[] = ready.map((f) => ({ url: f.url!, image: f.image, width: f.width, height: f.height }));
+    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+    setFiles([]);
     setText('');
     const quoting = replyTo;
     setReplyTo(null);
@@ -64,7 +119,10 @@ export function Chat({
       id: `pending-${Date.now()}`,
       author: our,
       sent: Date.now(),
-      fragments: [{ plain: body }],
+      fragments: [
+        ...attachments.map((a) => (a.image ? { image: a.url } : { link: a.url })),
+        ...(body ? [{ plain: body }] : []),
+      ],
       cite: quoting ? { msgTime: quoting.id } : null,
       reacts: {},
       replies: 0,
@@ -72,12 +130,13 @@ export function Chat({
     };
     onSent(temp);
     try {
-      await send(convo, body, quoting ?? undefined);
+      await send(convo, body, quoting ?? undefined, attachments);
       if (convo.invited) onAccepted();
     } catch {
       setError('Your ship didn’t take that message. It wasn’t sent.');
       setText(body);
     }
+    if (inputRef.current) inputRef.current.style.height = 'auto';
     inputRef.current?.focus();
   };
 
@@ -102,6 +161,15 @@ export function Chat({
             <span className="bar-sub ellipsis">{convo.whom.ship}</span>
           )}
         </div>
+        {convo.whom.kind === 'dm' && !convo.invited && (
+          <button
+            className="icon-btn"
+            aria-label="Call"
+            onClick={() => (onCall ? onCall() : setError('Calls need %trunk on your ship. Realm for desktop installs it; or install it from ~ricsul-bilwyt.'))}
+          >
+            <Icon name="phone" size={22} />
+          </button>
+        )}
       </header>
 
       <div
@@ -198,7 +266,39 @@ export function Chat({
               </button>
             </div>
           )}
+          {files.length > 0 && (
+            <div className="attachments">
+              {files.map((f) => (
+                <div key={f.key} className={`attachment ${f.error ? 'failed' : ''}`}>
+                  {f.preview ? <img src={f.preview} alt="" /> : (
+                    <div className="attachment-file">
+                      <Icon name="file" size={22} />
+                      <span className="ellipsis">{f.name}</span>
+                    </div>
+                  )}
+                  {!f.url && !f.error && <span className="attachment-busy"><span className="spinner" /></span>}
+                  {f.error && <span className="attachment-busy">!</span>}
+                  <button className="attachment-x" aria-label="Remove" onClick={() => unpick(f.key)}>
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="composer-row">
+            <button className="icon-btn attach" aria-label="Attach" onClick={() => fileRef.current?.click()}>
+              <Icon name="clip" size={22} />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                pick(e.target.files);
+                e.target.value = '';
+              }}
+            />
             <textarea
               ref={inputRef}
               rows={1}
@@ -210,7 +310,7 @@ export function Chat({
                 e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
               }}
             />
-            <button className="send" aria-label="Send" disabled={!text.trim()} onClick={submit}>
+            <button className="send" aria-label="Send" disabled={(!text.trim() && !ready.length) || uploading} onClick={submit}>
               <Icon name="send" size={20} />
             </button>
           </div>
@@ -272,4 +372,26 @@ function glyph(r: string) {
     ':cry:': '😢', ':fire:': '🔥', ':-1:': '👎', ':pray:': '🙏', ':tada:': '🎉', ':eyes:': '👀',
   };
   return codes[r] ?? r;
+}
+
+function base64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result);
+      resolve(s.slice(s.indexOf(',') + 1));
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+/** An image's size, which Tlon keeps with it (the desktop measures too). */
+function measure(src: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
 }

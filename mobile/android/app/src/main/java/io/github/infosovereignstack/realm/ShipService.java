@@ -43,6 +43,10 @@ public class ShipService extends Service implements ShipClient.Listener {
     /** The chat the app shows right now, if it is on screen (no notifications for it). */
     static volatile String openChat = null;
     static volatile boolean appVisible = false;
+    /** The ship we're on a call with, if any: the service then also holds the microphone. */
+    static volatile String inCallWith = null;
+    private static volatile ShipService instance;
+    private volatile boolean trunkReady = false;
 
     private ShipClient client;
     private ScheduledExecutorService exec;
@@ -76,6 +80,15 @@ public class ShipService extends Service implements ShipClient.Listener {
         NotificationChannel msgs = new NotificationChannel(CH_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH);
         msgs.setDescription("Direct messages and mentions, as you set them in Tlon");
         nm.createNotificationChannel(msgs);
+        Calls.makeChannel(ctx);
+    }
+
+    /** Starts or ends call mode (from the UI, while it is on screen). */
+    static void setInCall(Context ctx, String peer) {
+        inCallWith = peer;
+        Calls.callAudio(ctx, peer != null);
+        ShipService s = instance;
+        if (s != null) s.goForeground();
     }
 
     @Override
@@ -85,13 +98,28 @@ public class ShipService extends Service implements ShipClient.Listener {
         client = ShipClient.get(this);
         client.addListener(this);
         exec = Executors.newSingleThreadScheduledExecutor();
+        instance = this;
+    }
+
+    /** Foreground, and during a call also with the microphone, so the call goes on in the background. */
+    private void goForeground() {
+        Notification n = ongoing(client.getStatus());
+        int type = 0;
+        if (Build.VERSION.SDK_INT >= 34) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING;
+        if (inCallWith != null && Build.VERSION.SDK_INT >= 30) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        try {
+            ServiceCompat.startForeground(this, ONGOING_ID, n, type);
+        } catch (Exception e) {
+            // no microphone permission yet: stay a plain messaging service
+            Log.w(TAG, "foreground", e);
+            ServiceCompat.startForeground(this, ONGOING_ID, n,
+                    Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING : 0);
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Notification n = ongoing(client.getStatus());
-        int type = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING : 0;
-        ServiceCompat.startForeground(this, ONGOING_ID, n, type);
+        goForeground();
         if (!client.isLoggedIn()) {
             stopSelf();
             return START_NOT_STICKY;
@@ -125,7 +153,10 @@ public class ShipService extends Service implements ShipClient.Listener {
                 return;
             }
             client.subscribe("activity", "/v4/notifications");
-            if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) refreshNames();
+            if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) {
+                refreshNames();
+                checkTrunk();
+            }
             if (client.isRunning()) {
                 backoffMs = 2000;
                 return;
@@ -143,8 +174,20 @@ public class ShipService extends Service implements ShipClient.Listener {
         }
     }
 
+    /** Calls ring only through %trunk (wire 8 or newer, as the desktop needs). */
+    private void checkTrunk() {
+        try {
+            String v = client.scry("trunk", "/version");
+            trunkReady = v != null && new JSONObject(v).optInt("wire", 0) >= 8;
+            if (trunkReady) client.subscribe("trunk", "/calls");
+        } catch (Exception e) {
+            trunkReady = false;
+        }
+    }
+
     @Override
     public void onDestroy() {
+        if (instance == this) instance = null;
         client.removeListener(this);
         if (netCallback != null) {
             try {
@@ -167,7 +210,9 @@ public class ShipService extends Service implements ShipClient.Listener {
     private Notification ongoing(String status) {
         String ship = client.getShip() == null ? "your ship" : client.getShip();
         String text;
+        if (inCallWith != null) status = "call";
         switch (status) {
+            case "call": text = "On a call with " + name(inCallWith); break;
             case "connected": text = "Connected to " + ship; break;
             case "connecting": text = "Connecting to " + ship + "…"; break;
             default: text = "Waiting to reach " + ship;
@@ -207,6 +252,10 @@ public class ShipService extends Service implements ShipClient.Listener {
 
     @Override
     public void onFact(String app, String path, JSONObject json) {
+        if ("trunk".equals(app) && "/calls".equals(path)) {
+            Calls.onFact(this, json, this::name);
+            return;
+        }
         if (!"activity".equals(app) || !"/v4/notifications".equals(path)) return;
         try {
             JSONObject event = json.optJSONObject("event");

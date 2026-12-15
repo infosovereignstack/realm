@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
 
-import type { Contact, Convo } from './data';
-import { getOur } from './data';
+import type { Contact, Convo, GroupEntry } from './data';
+import { getOur, inboxEntries } from './data';
 import { Avatar, Icon, nameOf, timeLabel } from './components';
 
-/** The conversations, as Realm's chat menu lists them. */
+/**
+ * The conversations, as Realm's chat menu lists them: DMs and group DMs,
+ * and one row per group. With [group] set, that group's channels.
+ */
 export function Inbox({
   convos,
   contacts,
@@ -12,7 +15,10 @@ export function Inbox({
   status,
   loading,
   needsSetup,
+  group,
   onOpen,
+  onOpenGroup,
+  onCloseGroup,
   onSettings,
 }: {
   convos: Convo[];
@@ -21,34 +27,62 @@ export function Inbox({
   status: string;
   loading: boolean;
   needsSetup: boolean;
+  /** the group whose channels are listed, if one is open */
+  group: string | null;
   onOpen: (c: Convo) => void;
+  onOpenGroup: (flag: string) => void;
+  onCloseGroup: () => void;
   onSettings: () => void;
 }) {
   const [query, setQuery] = useState('');
   const our = getOur();
+  const entries = useMemo(() => inboxEntries(convos), [convos]);
+  const openGroup = group ? entries.find((e) => e.kind === 'group' && e.group.flag === group) : undefined;
+  const groupEntry = openGroup?.kind === 'group' ? openGroup.group : null;
+
+  const q = query.trim().toLowerCase();
+  const matches = (c: Convo) =>
+    [titleOf(c, contacts), c.subtitle ?? '', c.peer ?? ''].some((s) => s.toLowerCase().includes(q));
 
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return convos;
-    return convos.filter((c) =>
-      [titleOf(c, contacts), c.subtitle ?? '', c.peer ?? ''].some((s) => s.toLowerCase().includes(q))
+    if (groupEntry) return groupEntry.channels.filter((c) => !q || matches(c)).map((convo) => ({ kind: 'convo' as const, convo }));
+    if (!q) return entries;
+    return entries.filter((e) =>
+      e.kind === 'convo' ? matches(e.convo) : e.group.title.toLowerCase().includes(q) || e.group.channels.some(matches)
     );
-  }, [query, convos, contacts]);
+  }, [q, entries, groupEntry, contacts]);
 
   return (
     <div className="screen window">
       <header className="bar">
-        <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
-        <div className="bar-title">
-          Messages
-          <span className={`dot ${status}`} title={status} />
-        </div>
-        <button className="icon-btn" aria-label="Settings" onClick={onSettings}>
-          <Icon name="gear" size={22} />
-        </button>
+        {groupEntry ? (
+          <>
+            <button className="icon-btn" aria-label="Back" onClick={onCloseGroup}>
+              <Icon name="back" size={24} />
+            </button>
+            <GroupAvatar g={groupEntry} size={32} />
+            <div className="bar-title col">
+              <span className="ellipsis">{groupEntry.title}</span>
+              <span className="bar-sub ellipsis">
+                {groupEntry.channels.length} channel{groupEntry.channels.length === 1 ? '' : 's'}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
+            <div className="bar-title">
+              Messages
+              <span className={`dot ${status}`} title={status} />
+            </div>
+            <button className="icon-btn" aria-label="Settings" onClick={onSettings}>
+              <Icon name="gear" size={22} />
+            </button>
+          </>
+        )}
       </header>
 
-      {needsSetup && (
+      {needsSetup && !groupEntry && (
         <button className="setup-banner" onClick={onSettings}>
           Finish setting up notifications so messages reach you while Realm is closed →
         </button>
@@ -62,27 +96,106 @@ export function Inbox({
       <div className="list">
         {loading && !convos.length && <div className="empty"><span className="spinner dark" /></div>}
         {!loading && !shown.length && <div className="empty">{query ? 'No matches' : 'No conversations yet'}</div>}
-        {shown.map((c) => (
-          <button key={c.path} className="row" onClick={() => onOpen(c)}>
-            <ConvoAvatar c={c} contacts={contacts} />
-            <div className="row-main">
-              <div className="row-top">
-                <span className="row-title">{titleOf(c, contacts)}</span>
-                <span className="row-time">{timeLabel(c.recency)}</span>
-              </div>
-              <div className="row-bottom">
-                <span className="row-sub">
-                  {c.invited
-                    ? 'Wants to chat with you'
-                    : previews[c.path] ?? (c.subtitle ? c.subtitle : c.peer && contacts[c.peer]?.nickname ? c.peer : '')}
-                </span>
-                {c.unread > 0 && <span className="badge">{c.unread > 99 ? '99+' : c.unread}</span>}
-              </div>
-            </div>
-          </button>
-        ))}
+        {shown.map((e) =>
+          e.kind === 'group' ? (
+            <GroupRow
+              key={`group:${e.group.flag}`}
+              g={e.group}
+              previews={previews}
+              onClick={() => {
+                setQuery('');
+                onOpenGroup(e.group.flag);
+              }}
+            />
+          ) : (
+            <ConvoRow
+              key={e.convo.path}
+              c={e.convo}
+              contacts={contacts}
+              preview={previews[e.convo.path]}
+              inGroup={!!groupEntry}
+              onClick={() => onOpen(e.convo)}
+            />
+          )
+        )}
       </div>
     </div>
+  );
+}
+
+function ConvoRow({
+  c,
+  contacts,
+  preview,
+  inGroup,
+  onClick,
+}: {
+  c: Convo;
+  contacts: Record<string, Contact>;
+  preview?: string;
+  inGroup: boolean;
+  onClick: () => void;
+}) {
+  const sub = c.invited
+    ? 'Wants to chat with you'
+    : preview ?? (inGroup ? 'No messages yet' : c.subtitle ? c.subtitle : c.peer && contacts[c.peer]?.nickname ? c.peer : '');
+  return (
+    <button className="row" onClick={onClick}>
+      {inGroup ? (
+        <span className="avatar letter channel" style={{ width: 44, height: 44 }}>#</span>
+      ) : (
+        <ConvoAvatar c={c} contacts={contacts} />
+      )}
+      <div className="row-main">
+        <div className="row-top">
+          <span className="row-title">{titleOf(c, contacts)}</span>
+          <span className="row-time">{timeLabel(c.recency)}</span>
+        </div>
+        <div className="row-bottom">
+          <span className="row-sub">{sub}</span>
+          {c.unread > 0 && <span className="badge">{c.unread > 99 ? '99+' : c.unread}</span>}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function GroupRow({ g, previews, onClick }: { g: GroupEntry; previews: Record<string, string>; onClick: () => void }) {
+  // the newest channel with something to show, as the desktop's group row does
+  const latest = [...g.channels].sort((a, b) => b.recency - a.recency).find((c) => previews[c.path]);
+  return (
+    <button className="row" onClick={onClick}>
+      <GroupAvatar g={g} />
+      <div className="row-main">
+        <div className="row-top">
+          <span className="row-title">{g.title}</span>
+          <span className="row-time">{timeLabel(g.recency)}</span>
+        </div>
+        <div className="row-bottom">
+          <span className="row-sub">
+            {latest ? (
+              <>
+                <b>#{latest.title}</b> {previews[latest.path]}
+              </>
+            ) : (
+              `${g.channels.length} channel${g.channels.length === 1 ? '' : 's'}`
+            )}
+          </span>
+          {g.unread > 0 && <span className="badge">{g.unread > 99 ? '99+' : g.unread}</span>}
+          <span className="chev"><Icon name="chevron" size={16} /></span>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function GroupAvatar({ g, size = 44 }: { g: GroupEntry; size?: number }) {
+  if (g.image && /^https?:/.test(g.image)) return <Avatar image={g.image} size={size} />;
+  const color = g.image && g.image.startsWith('#') ? g.image : '#4E9EFD';
+  return (
+    <span className="avatar letter" style={{ width: size, height: size, borderRadius: 8, background: color, fontSize: size * 0.42 }}>
+      {(g.title || '#').slice(0, 1).toUpperCase()}
+    </span>
   );
 }
 

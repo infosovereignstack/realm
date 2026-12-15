@@ -8,6 +8,8 @@ interface ShipPlugin {
     url: string | null;
     status: string;
     launchChat: string | null;
+    launchCall: string | null;
+    launchAnswer: boolean;
   }>;
   login(o: { url: string; code: string }): Promise<{ ship: string }>;
   logout(): Promise<void>;
@@ -27,6 +29,12 @@ interface ShipPlugin {
   addListener(event: 'open', fn: (e: { chat: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'appearance', fn: (e: { dark: boolean }) => void): Promise<PluginListenerHandle>;
   appearance(): Promise<{ dark: boolean }>;
+  addListener(event: 'call', fn: (e: { id: string; answer: boolean }) => void): Promise<PluginListenerHandle>;
+  upload(o: { data: string; contentType: string; ext: string }): Promise<{ url: string }>;
+  takeCall(o: { id: string }): Promise<{ id?: string; from?: string; offer?: string | null; at?: number }>;
+  callHandled(o: { id: string }): Promise<void>;
+  inCall(o: { peer: string | null }): Promise<void>;
+  setSpeaker(o: { on: boolean }): Promise<void>;
 }
 
 export type NotificationState = {

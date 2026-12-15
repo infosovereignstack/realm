@@ -6,7 +6,8 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   android: {
     // the ship is reached from native code, never from the web view
-    allowMixedContent: false,
+    // images from storage on a home network are often plain http; no remote code is ever loaded
+    allowMixedContent: true,
   },
 };
 

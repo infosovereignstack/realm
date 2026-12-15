@@ -154,6 +154,43 @@ export async function loadInbox(): Promise<Convo[]> {
   return out;
 }
 
+/** A group in the inbox, standing for its chat channels (as on the desktop). */
+export type GroupEntry = {
+  flag: string;
+  title: string;
+  image?: string;
+  channels: Convo[];
+  unread: number;
+  recency: number;
+};
+
+export type InboxEntry = { kind: 'convo'; convo: Convo } | { kind: 'group'; group: GroupEntry };
+
+/** DMs and group DMs as they are; each group's channels folded into one row. */
+export function inboxEntries(convos: Convo[]): InboxEntry[] {
+  const groups = new Map<string, GroupEntry>();
+  const out: InboxEntry[] = [];
+  for (const c of convos) {
+    if (c.whom.kind !== 'channel') {
+      out.push({ kind: 'convo', convo: c });
+      continue;
+    }
+    const flag = c.whom.group;
+    let g = groups.get(flag);
+    if (!g) {
+      g = { flag, title: c.subtitle || flag, image: c.image, channels: [], unread: 0, recency: 0 };
+      groups.set(flag, g);
+      out.push({ kind: 'group', group: g });
+    }
+    g.channels.push(c);
+    g.unread += c.unread;
+    g.recency = Math.max(g.recency, c.recency);
+  }
+  const invited = (e: InboxEntry) => e.kind === 'convo' && !!e.convo.invited;
+  const recency = (e: InboxEntry) => (e.kind === 'convo' ? e.convo.recency : e.group.recency);
+  return out.sort((a, b) => Number(invited(b)) - Number(invited(a)) || recency(b) - recency(a));
+}
+
 async function lightGroups() {
   // the light lists leave out every group's members, which is most of the work
   for (const p of ['/v2/light/groups', '/v1/light/groups', '/groups/light']) {
@@ -257,9 +294,19 @@ export function eventFor(app: string, data: any): { path: string; msg?: Msg; del
 // ---------------------------------------------------------------
 // sending
 
-export async function send(convo: Convo, text: string, replyTo?: Msg) {
+/** An uploaded file, sent the way the desktop does: images as images, the rest as links. */
+export type Attachment = { url: string; image: boolean; width?: number; height?: number };
+
+export async function send(convo: Convo, text: string, replyTo?: Msg, attachments: Attachment[] = []) {
   const whom = convo.whom;
-  const fragments = [{ content: { plain: text } }];
+  const fragments: { content: Record<string, string>; metadata?: any }[] = attachments.map((a): { content: Record<string, string>; metadata?: any } =>
+    a.image
+      ? { content: { image: a.url }, metadata: { width: String(a.width ?? 0), height: String(a.height ?? 0) } }
+      : { content: { link: a.url } }
+  );
+  // a file link and the text after it: a line apart, not run together
+  if (text && attachments.length && !attachments[attachments.length - 1].image) fragments.push({ content: { break: '' } });
+  if (text) fragments.push({ content: { plain: text } });
   let cite: any;
   if (replyTo) {
     if (whom.kind === 'channel') {
