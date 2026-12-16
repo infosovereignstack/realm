@@ -195,6 +195,11 @@ app
       () => checkForUpdates(realmWindow ?? null, 'quiet'),
       5000
     );
+    // and again every six hours, for Realms left open
+    setInterval(
+      () => checkForUpdates(realmWindow ?? null, 'quiet'),
+      6 * 60 * 60 * 1000
+    );
 
     app.on('before-quit', () => {
       if (realmWindow?.isSimpleFullScreen() || realmWindow?.isFullScreen()) {

@@ -74,6 +74,13 @@ export const ShellModel = types
       }
     }),
   })
+  // A new version of Realm a quiet check found (main/AppUpdater.ts): the
+  // account tray shows a dot and a card for it. Later hides both until
+  // Realm next finds one.
+  .volatile(() => ({
+    updateVersion: null as string | null,
+    updateLater: false,
+  }))
   .views((self) => ({
     get hasOpenWindow() {
       return self.windows.size > 0;
@@ -158,6 +165,13 @@ export const ShellModel = types
     setAutoReconnect(on: boolean) {
       self.autoReconnect = on;
       localStorage.setItem('realm.autoReconnect', String(on));
+    },
+    setUpdateVersion(version: string | null) {
+      if (version !== self.updateVersion) self.updateLater = false;
+      self.updateVersion = version;
+    },
+    setUpdateLater() {
+      self.updateLater = true;
     },
     setReconnectDot(on: boolean) {
       self.reconnectDot = on;

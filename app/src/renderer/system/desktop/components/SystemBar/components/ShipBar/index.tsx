@@ -22,6 +22,7 @@ import { TITLEBAR_HEIGHT } from 'renderer/system/titlebar/Titlebar';
 import { AccountTray } from './AccountTray';
 import { MessagesTray } from './MessagesTray';
 import { RoomTray } from './Rooms';
+import { UpdateCard } from './UpdateCard';
 import { WalletTray } from './WalletTray';
 
 const Scroller = styled(Flex)`
@@ -226,6 +227,7 @@ export const ShipBarPresenter = () => {
               transition: { duration: 0.1, ease: 'easeInOut' },
             }}
           >
+            <UpdateCard onDone={() => setAccountTrayOpen(false)} />
             <Scroller>
               {chatStore.inboxInitLoader.isFirstLoad ? (
                 <Flex

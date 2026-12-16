@@ -3,9 +3,11 @@
  * infosovereignstack/realm-releases (scripts/publish-release.sh); Realm's
  * source stays private.
  *
- * Realm looks for a new version quietly at startup, and when asked
- * (Realm menu > Check for Updates, or Settings > About). It never updates
- * without asking: when there is a new version, the update window offers it.
+ * Realm looks for a new version quietly at startup and every few hours,
+ * and when asked (Realm menu > Check for Updates, or Settings > About). It
+ * never updates without asking. A quiet check that finds one puts a dot on
+ * the account tray (the sigil, bottom right), whose card offers it; asked
+ * for, the update window offers it.
  *
  * Windows and Linux update through electron-updater. macOS can't: its
  * updater only accepts an update signed with the same Apple Developer ID,
@@ -46,6 +48,10 @@ class AppUpdater {
   // macOS: the unpacked new Realm.app, ready to put in place
   private macStaged: string | null = null;
   public busy = false;
+  // The window Realm runs in: told when a quiet check finds a new version.
+  private parent: BrowserWindow | null = null;
+  // What a quiet check found, until the user updates.
+  public pending: string | null = null;
 
   constructor() {
     autoUpdater.removeAllListeners();
@@ -60,6 +66,13 @@ class AppUpdater {
 
     autoUpdater.on('update-available', (info: UpdateInfo) => {
       this.info = info;
+      if (this.mode === 'quiet') {
+        // Don't interrupt: the account tray offers it (see offer).
+        this.pending = info.version;
+        this.done();
+        this.offer();
+        return;
+      }
       this.window?.show();
       this.send('update-available', { version: info.version });
     });
@@ -78,11 +91,32 @@ class AppUpdater {
     ipcMain.handle('cancel-updates', () => this.done());
   }
 
+  /** Tell Realm's window there is a new version, for its account tray. */
+  offer = () => {
+    if (!this.pending || !this.parent || this.parent.isDestroyed()) return;
+    this.parent.webContents.send('app:update-available', this.pending);
+  };
+
+  /** From the account tray: open the update window and download. */
+  start = () => {
+    if (this.busy) {
+      this.window?.show();
+      return;
+    }
+    const info = this.info;
+    if (!info) return;
+    this.open(this.parent, 'manual');
+    this.window?.webContents.once('did-finish-load', () => {
+      this.info = info;
+      this.download();
+    });
+  };
+
   /** Look for a new version. 'quiet' shows nothing unless there is one. */
   check = (parent: BrowserWindow | null, mode: Mode) => {
     if (!app.isPackaged && !TEST_FEED) return;
     if (this.busy) {
-      this.window?.show();
+      if (mode === 'manual') this.window?.show();
       return;
     }
     if (mode === 'manual' && !net.isOnline()) {
@@ -93,6 +127,14 @@ class AppUpdater {
       });
       return;
     }
+    this.open(parent, mode);
+    this.window?.webContents.once('did-finish-load', () => {
+      autoUpdater.checkForUpdates().catch((e) => this.fail(e));
+    });
+  };
+
+  private open(parent: BrowserWindow | null, mode: Mode) {
+    if (parent) this.parent = parent;
     this.busy = true;
     this.mode = mode;
     this.info = null;
@@ -125,15 +167,15 @@ class AppUpdater {
           : path.join(__dirname, '../../.holium/dll/updater.js'),
       },
     });
-    this.window.on('closed', () => {
-      this.window = null;
-      this.busy = false;
+    const win = this.window;
+    win.on('closed', () => {
+      if (this.window === win) {
+        this.window = null;
+        this.busy = false;
+      }
     });
-    this.window.webContents.once('did-finish-load', () => {
-      autoUpdater.checkForUpdates().catch((e) => this.fail(e));
-    });
-    this.window.webContents.loadURL(resolveHtmlPath('updater.html'));
-  };
+    win.webContents.loadURL(resolveHtmlPath('updater.html'));
+  }
 
   private send(name: string, payload: object = {}) {
     this.window?.webContents.send('auto-updater-message', {
@@ -157,9 +199,10 @@ class AppUpdater {
   }
 
   private done() {
-    this.window?.close();
+    const win = this.window;
     this.window = null;
     this.busy = false;
+    win?.close();
   }
 
   private download() {
@@ -320,4 +363,7 @@ export const checkForUpdates = (
 ipcMain.handle('app:check-for-updates', (event) => {
   checkForUpdates(BrowserWindow.fromWebContents(event.sender));
 });
+// The account tray: a version a quiet check found, and its Update button.
+ipcMain.handle('app:pending-update', () => updater?.pending ?? null);
+ipcMain.handle('app:start-update', () => updater?.start());
 ipcMain.handle('app:version', () => app.getVersion());

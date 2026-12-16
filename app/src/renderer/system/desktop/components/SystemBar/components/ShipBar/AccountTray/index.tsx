@@ -25,6 +25,12 @@ const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
       connectionStatus
     );
 
+  // A new version of Realm: in the same spot, when not reconnecting.
+  const showUpdateDot =
+    !showReconnectDot &&
+    Boolean(shellStore.updateVersion) &&
+    !shellStore.updateLater;
+
   return (
     <Flex gap={8} alignItems="center">
       <motion.div
@@ -71,6 +77,28 @@ const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
               position: 'absolute',
               background: '#F08735',
               border: '2px solid rgba(240, 135, 53, 0.3)',
+              borderRadius: '50%',
+              backgroundClip: 'padding-box',
+              WebkitBackgroundClip: 'padding-box',
+              right: -2,
+              top: -2,
+              height: 11,
+              width: 11,
+            }}
+          />
+        )}
+        {showUpdateDot && (
+          <Box
+            id="realm-update-dot"
+            title={`Realm ${shellStore.updateVersion} is available`}
+            initial={{ opacity: 0, scale: 0.5 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.5 }}
+            transition={{ default: { duration: 0.2 } }}
+            style={{
+              position: 'absolute',
+              background: 'rgba(var(--rlm-intent-success-rgba))',
+              border: '2px solid rgba(var(--rlm-intent-success-rgba), 0.3)',
               borderRadius: '50%',
               backgroundClip: 'padding-box',
               WebkitBackgroundClip: 'padding-box',

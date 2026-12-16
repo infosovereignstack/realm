@@ -196,6 +196,14 @@ function registerOnUpdateListener() {
   fallbackDimensions();
   window.addEventListener('resize', fallbackDimensions);
 
+  // A new version of Realm: offered in the account tray, not a window.
+  MainIPC.onUpdateAvailable((version) =>
+    appState.shellStore.setUpdateVersion(version)
+  );
+  MainIPC.pendingUpdate().then((version) => {
+    if (version) appState.shellStore.setUpdateVersion(version);
+  });
+
   MainIPC.onSetFullScreen((isFullScreen) => {
     appState.shellStore.setFullscreen(isFullScreen);
   });

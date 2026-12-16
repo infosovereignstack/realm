@@ -44,6 +44,11 @@ const appPreload = {
   /** Look for a new version of Realm and offer it (see main/AppUpdater.ts). */
   checkForUpdates: (): Promise<void> =>
     ipcRenderer.invoke('app:check-for-updates'),
+  /** A new version a quiet check found, or null. */
+  pendingUpdate: (): Promise<string | null> =>
+    ipcRenderer.invoke('app:pending-update'),
+  /** Open the update window and download the pending version. */
+  startUpdate: (): Promise<void> => ipcRenderer.invoke('app:start-update'),
   /** Iris Wallet's extension id and popup page, or null if it didn't load. */
   irisInfo: (): Promise<{ id: string; popup: string } | null> =>
     ipcRenderer.invoke('iris:info'),
@@ -147,6 +152,12 @@ const appPreload = {
   },
   onBrowserOpen(callback: any) {
     ipcRenderer.on('realm.browser.open', callback);
+  },
+  /** A quiet check found a new version: its number. */
+  onUpdateAvailable(callback: (version: string) => void) {
+    ipcRenderer.on('app:update-available', (_event, version: string) =>
+      callback(version)
+    );
   },
   onDimensionsChange(callback: any) {
     ipcRenderer.on('set-dimensions', callback);
