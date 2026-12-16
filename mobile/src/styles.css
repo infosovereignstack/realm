@@ -243,10 +243,10 @@ textarea {
   background: #b5b5b5;
 }
 .dot.connected {
-  background: #38cf6f;
+  background: #7bb894; /* a quiet green: connected is the usual state */
 }
 .dot.connecting {
-  background: #f5b74e;
+  background: #dcb36e;
 }
 
 .avatar {
