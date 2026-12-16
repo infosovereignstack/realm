@@ -32,6 +32,8 @@ const OWNER = 'infosovereignstack';
 const REPO = 'realm-releases';
 export const RELEASES_PAGE = `https://github.com/${OWNER}/${REPO}/releases`;
 const TEST_FEED = process.env.REALM_UPDATE_FEED;
+// Keep in step with --shadow-margin in renderer/system/updater/installer.css.
+const SHADOW_MARGIN = 16;
 
 type Mode = 'manual' | 'quiet';
 
@@ -98,13 +100,18 @@ class AppUpdater {
     this.window = new BrowserWindow({
       show: mode === 'manual',
       parent: parent ?? undefined,
-      width: 420,
-      height: 310,
+      // The card is 420×310; the margin around it holds its shadow, drawn by
+      // the page like Realm's app windows (see installer.css).
+      width: 420 + 2 * SHADOW_MARGIN,
+      height: 310 + 2 * SHADOW_MARGIN,
       icon: getAssetPath('icon.png'),
       title: 'Realm Update',
       acceptFirstMouse: true,
       fullscreen: false,
       frame: false,
+      transparent: true,
+      hasShadow: false,
+      backgroundColor: '#00000000',
       center: true,
       resizable: false,
       movable: false,

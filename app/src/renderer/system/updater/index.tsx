@@ -4,7 +4,6 @@ import { ProgressInfo, UpdateInfo } from 'electron-updater';
 
 import { Button, Flex, ProgressBar, Text } from '@holium/design-system/general';
 
-import { StandAloneMouse } from '../mouse/StandAloneMouse';
 import { HoliumLogo } from './holium-logo';
 
 import './installer.css';
@@ -14,6 +13,15 @@ declare global {
     autoUpdate: any;
   }
 }
+
+// Button labels on one line, centered: Rubik's line box puts the letters a
+// pixel high, and 27px leaves equal room above and below them.
+const BUTTON_HEIGHT = 27;
+const LABEL = {
+  whiteSpace: 'nowrap',
+  paddingTop: 5,
+  paddingBottom: 3,
+} as const;
 
 type UpdateStatsProps = {
   stats: ProgressInfo;
@@ -42,11 +50,10 @@ const View = ({ id, children }: Props) => (
     id={id}
     flexDirection="column"
     position="relative"
-    height="100vh"
+    height="100%"
     width="100%"
     style={{ overflowY: 'hidden' }}
   >
-    <StandAloneMouse containerId={id} />
     <Flex
       position="absolute"
       top={58}
@@ -97,11 +104,12 @@ const UpdateAvailable = (props: UpdateAvailableProps) => {
         </Flex>
         <Flex gap={8} flexDirection="column" alignItems="center" width={120}>
           <Button.Primary
-            height={26}
+            height={BUTTON_HEIGHT}
             width="inherit"
             justifyContent="center"
             isDisabled={isOperating}
             px="8px"
+            style={LABEL}
             onClick={() => {
               if (!isOperating) {
                 setIsOperating(true);
@@ -112,11 +120,12 @@ const UpdateAvailable = (props: UpdateAvailableProps) => {
             Download
           </Button.Primary>
           <Button.Secondary
-            height={26}
+            height={BUTTON_HEIGHT}
             width="inherit"
             justifyContent="center"
             isDisabled={isOperating}
             px="8px"
+            style={LABEL}
             onClick={() => {
               if (!isOperating) {
                 setIsOperating(true);
@@ -142,12 +151,13 @@ const UpdateDownloaded = () => {
             Updates downloaded
           </Text.Custom>
         </Flex>
-        <Flex gap={8} flexDirection="column" alignItems="center" width={120}>
+        <Flex gap={8} flexDirection="column" alignItems="center" width={160}>
           <Button.Primary
-            height={26}
+            height={BUTTON_HEIGHT}
             width="inherit"
             justifyContent="center"
             px="8px"
+            style={LABEL}
             isDisabled={isOperating}
             onClick={() => {
               if (!isOperating) {
@@ -159,10 +169,11 @@ const UpdateDownloaded = () => {
             Install and Restart
           </Button.Primary>
           <Button.Secondary
-            height={26}
+            height={BUTTON_HEIGHT}
             width="inherit"
             justifyContent="center"
             px="8px"
+            style={LABEL}
             isDisabled={isOperating}
             onClick={() => {
               if (!isOperating) {
@@ -191,10 +202,11 @@ const UpdateNotAvailable = () => {
         </Flex>
         <Flex gap={8} flexDirection="column" alignItems="center" width={120}>
           <Button.Secondary
-            height={26}
+            height={BUTTON_HEIGHT}
             width="inherit"
             justifyContent="center"
             px="8px"
+            style={LABEL}
             isDisabled={isOperating}
             onClick={() => {
               if (!isOperating) {
@@ -239,8 +251,9 @@ const AppUpdateError = (props: AppUpdateErrorProps) => {
         </Text.Anchor>
         <Button.Secondary
           mt={2}
-          height={26}
+          height={BUTTON_HEIGHT}
           px="8px"
+          style={LABEL}
           onClick={() => window.autoUpdate.cancelUpdates()}
         >
           Close

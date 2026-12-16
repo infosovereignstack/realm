@@ -1,3 +1,22 @@
+/* Bundled, as in the main app (app.css): no network needed. */
+@font-face {
+  font-family: 'Rubik';
+  src: url('../../../../assets/fonts/Rubik-Light.ttf') format('truetype');
+  font-weight: 300;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Rubik';
+  src: url('../../../../assets/fonts/Rubik-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Rubik';
+  src: url('../../../../assets/fonts/Rubik-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+}
 :root {
   --theme-mode: 'light';
   --blur: blur(24px);
@@ -30,14 +49,28 @@
   --rlm-intent-success-rgba: 15, 195, 131;
   --rlm-overlay-hover-rgba: 0, 0, 0, 0.05;
   --rlm-overlay-active-rgba: 0, 0, 0, 0.09;
+  /* Keep in step with SHADOW_MARGIN in main/AppUpdater.ts. */
+  --shadow-margin: 16px;
 }
 body {
   margin: 0;
   padding: 0;
   color: rgba(var(--rlm-text-rgba));
-  background: rgba(var(--rlm-window-rgba));
+  background: transparent;
   font-family: var(--rlm-font);
+  overflow: hidden;
 }
-* {
-  cursor: none !important;
+/* The window is transparent; the update card is drawn like Realm's app
+   windows, with room around it for the shadow. */
+#root {
+  position: fixed;
+  inset: var(--shadow-margin);
+  width: auto !important;
+  height: auto !important;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 9px;
+  border: 1px solid rgba(var(--rlm-border-rgba));
+  background: rgba(var(--rlm-window-rgba));
+  box-shadow: var(--rlm-box-shadow-2);
 }

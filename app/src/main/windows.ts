@@ -73,6 +73,11 @@ export const createRealmWindow = (
     newRealmWindow.webContents.send('add-mouse-listeners', true);
     newRealmWindow.webContents.send('add-key-listeners');
   });
+  // The desktop's size, which app windows are sized from. Sent on resize and
+  // move too, but the window may finish growing before the page listens.
+  newRealmWindow.webContents.on('did-finish-load', () =>
+    sendDesktopDimensions(newRealmWindow)
+  );
 
   // Once: webviews fire ready-to-show again (see hasBeenExpanded).
   newRealmWindow.once('ready-to-show', () => {
@@ -105,6 +110,16 @@ export const createRealmWindow = (
   });
 
   return newRealmWindow;
+};
+
+const sendDesktopDimensions = (win: BrowserWindow) => {
+  if (win.isDestroyed()) return;
+  // The page's area, below any native title bar.
+  const bounds = win.getContentBounds();
+  win.webContents.send('set-dimensions', {
+    width: bounds.width,
+    height: bounds.height - (win.isSimpleFullScreen() ? 40 : 0),
+  });
 };
 
 export const createMouseOverlayWindow = (
@@ -168,29 +183,15 @@ export const createMouseOverlayWindow = (
   });
 
   parentWindow.on('resize', () => {
-    const newBounds = parentWindow.getBounds();
-    const useSimpleFullScreen = parentWindow.isSimpleFullScreen();
-
     // Content bounds: cursor positions are measured from the page, below
     // any native title bar.
     newMouseWindow.setBounds(parentWindow.getContentBounds());
-    parentWindow.webContents.send('set-dimensions', {
-      width: newBounds.width,
-      height: newBounds.height - (useSimpleFullScreen ? 40 : 0),
-    });
+    sendDesktopDimensions(parentWindow);
   });
 
   parentWindow.on('move', () => {
-    const newBounds = parentWindow.getBounds();
-    const useSimpleFullScreen = parentWindow.isSimpleFullScreen();
-
-    // Content bounds: cursor positions are measured from the page, below
-    // any native title bar.
     newMouseWindow.setBounds(parentWindow.getContentBounds());
-    parentWindow.webContents.send('set-dimensions', {
-      width: newBounds.width,
-      height: newBounds.height - (useSimpleFullScreen ? 40 : 0),
-    });
+    sendDesktopDimensions(parentWindow);
   });
 
   const followParent = () => {

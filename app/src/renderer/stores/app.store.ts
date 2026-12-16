@@ -182,6 +182,19 @@ function registerOnUpdateListener() {
   MainIPC.onDimensionsChange((_: any, dims: any) => {
     appState.shellStore.setDesktopDimensions(dims.width, dims.height);
   });
+  // Until the main process reports a size, use the page's own: app windows
+  // are sized from it, and at 0×0 they open with no size at all.
+  const fallbackDimensions = () => {
+    const { width, height } = appState.shellStore.desktopDimensions;
+    if (!width || !height) {
+      appState.shellStore.setDesktopDimensions(
+        window.innerWidth,
+        window.innerHeight
+      );
+    }
+  };
+  fallbackDimensions();
+  window.addEventListener('resize', fallbackDimensions);
 
   MainIPC.onSetFullScreen((isFullScreen) => {
     appState.shellStore.setFullscreen(isFullScreen);
