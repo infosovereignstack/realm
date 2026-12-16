@@ -47,7 +47,7 @@ const appPreload = {
   /** A new version a quiet check found, or null. */
   pendingUpdate: (): Promise<string | null> =>
     ipcRenderer.invoke('app:pending-update'),
-  /** Open the update window and download the pending version. */
+  /** Open the update window for the pending version. */
   startUpdate: (): Promise<void> => ipcRenderer.invoke('app:start-update'),
   /** Iris Wallet's extension id and popup page, or null if it didn't load. */
   irisInfo: (): Promise<{ id: string; popup: string } | null> =>

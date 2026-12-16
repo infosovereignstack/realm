@@ -6,8 +6,8 @@
  * Realm looks for a new version quietly at startup and every few hours,
  * and when asked (Realm menu > Check for Updates, or Settings > About). It
  * never updates without asking. A quiet check that finds one puts a dot on
- * the account tray (the sigil, bottom right), whose card offers it; asked
- * for, the update window offers it.
+ * the account tray (the sigil, bottom right), whose card opens the update
+ * window; asked for, the update window opens straight away.
  *
  * Windows and Linux update through electron-updater. macOS can't: its
  * updater only accepts an update signed with the same Apple Developer ID,
@@ -97,7 +97,7 @@ class AppUpdater {
     this.parent.webContents.send('app:update-available', this.pending);
   };
 
-  /** From the account tray: open the update window and download. */
+  /** From the account tray: open the update window, offering it. */
   start = () => {
     if (this.busy) {
       this.window?.show();
@@ -108,7 +108,7 @@ class AppUpdater {
     this.open(this.parent, 'manual');
     this.window?.webContents.once('did-finish-load', () => {
       this.info = info;
-      this.download();
+      this.send('update-available', { version: info.version });
     });
   };
 

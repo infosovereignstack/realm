@@ -26,10 +26,7 @@ const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
     );
 
   // A new version of Realm: in the same spot, when not reconnecting.
-  const showUpdateDot =
-    !showReconnectDot &&
-    Boolean(shellStore.updateVersion) &&
-    !shellStore.updateLater;
+  const showUpdateDot = !showReconnectDot && Boolean(shellStore.updateVersion);
 
   return (
     <Flex gap={8} alignItems="center">
@@ -90,7 +87,7 @@ const AccountTrayPresenter = ({ unreadCount, onClick }: AccountTrayProps) => {
         {showUpdateDot && (
           <Box
             id="realm-update-dot"
-            title={`Realm ${shellStore.updateVersion} is available`}
+            title="A Realm update is available"
             initial={{ opacity: 0, scale: 0.5 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.5 }}
