@@ -7,7 +7,11 @@ import { SpacesTrayApp } from 'renderer/apps/Spaces';
 import { trayStore } from 'renderer/apps/store';
 import { Wallet } from 'renderer/apps/Wallet/Wallet';
 import { IrisWallet } from 'renderer/apps/Wallet/IrisWallet';
-import { IRIS_TRAY, walletProvider } from 'renderer/apps/Wallet/walletProvider';
+import { NocksterWallet } from 'renderer/apps/Wallet/NocksterWallet';
+import {
+  walletProvider,
+  walletTrayDimensions,
+} from 'renderer/apps/Wallet/walletProvider';
 import { calculateAnchorPoint } from 'renderer/lib/position';
 
 export type TrayAppKey =
@@ -56,7 +60,7 @@ export const defaultTrayDimensions: Record<
     width: 390,
     height: 600,
   },
-  'wallet-tray': IRIS_TRAY,
+  'wallet-tray': walletTrayDimensions(),
 };
 
 export const trayAppRenderers: TrayAppRenderers = {
@@ -116,8 +120,12 @@ export const trayAppRenderers: TrayAppRenderers = {
     },
   },
   'wallet-tray': {
-    component: () =>
-      walletProvider() === 'iris' ? <IrisWallet /> : <Wallet />,
+    component: () => {
+      const provider = walletProvider();
+      if (provider === 'iris') return <IrisWallet />;
+      if (provider === 'ethereum') return <Wallet />;
+      return <NocksterWallet />;
+    },
     dimensions: defaultTrayDimensions['wallet-tray'],
   },
 };

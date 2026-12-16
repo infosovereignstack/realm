@@ -54,8 +54,6 @@ export type PetSticky = {
   flag?: string;
 };
 
-export const HELPER_BOT_SHIP = '~disden-talhes';
-
 const VISIT_COOLDOWN = 60 * 1000;
 const MAX_CARDS = 4;
 const MAX_STICKIES = 3;
@@ -135,27 +133,14 @@ class PetStore {
     return this.state?.settings ?? DEFAULT_SETTINGS;
   }
 
-  /**
-   * ~disden-talhes's pet is always Helper Bot. Anyone else gets it by
-   * naming their pet "Helper Bot", which is how we try it out.
-   */
+  /** A pet named "Helper Bot" becomes Helper Bot (see HelperBotSprite). */
   get helperBot() {
-    return (
-      this.helperShip ||
-      this.settings.name.trim().toLowerCase() === 'helper bot'
-    );
+    return this.settings.name.trim().toLowerCase() === 'helper bot';
   }
 
-  /** Signed in as HELPER_BOT_SHIP (however the account stored it: with or without the ~). */
-  get helperShip() {
-    return (
-      `~${this.our.trim().toLowerCase().replace(/^~/, '')}` === HELPER_BOT_SHIP
-    );
-  }
-
-  /** Should the home pet be on the desktop? Helper Bot comes even when the pet is off. */
+  /** Should the home pet be on the desktop? */
   get onDesktop() {
-    return this.active || this.helperShip;
+    return this.active;
   }
 
   /** Is our own pet on the desktop? */

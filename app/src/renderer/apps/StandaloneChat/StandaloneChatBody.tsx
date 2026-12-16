@@ -33,7 +33,7 @@ const StandaloneBackgroundImage = styled(motion.img)`
       top: 0px;
       bottom: 0px;
       width: calc(100%);
-      height: calc(100vh);
+      height: 100%;
       object-fit: cover;
       background-repeat: no-repeat;
       background-size: cover;
@@ -42,7 +42,14 @@ const StandaloneBackgroundImage = styled(motion.img)`
     `}
 `;
 
-export const StandaloneChatBodyPresenter = () => {
+type Props = {
+  /** Shown in a window on the Realm desktop, not in the Realm Chat window. */
+  inDesktopWindow?: boolean;
+};
+
+export const StandaloneChatBodyPresenter = ({
+  inDesktopWindow = false,
+}: Props) => {
   const { showTitleBar, theme } = useAppState();
   const { chatStore, settingsStore } = useShipStore();
 
@@ -113,7 +120,10 @@ export const StandaloneChatBodyPresenter = () => {
   }
 
   return (
-    <StandaloneChatContainer showTitleBar={showTitleBar}>
+    <StandaloneChatContainer
+      showTitleBar={showTitleBar && !inDesktopWindow}
+      style={inDesktopWindow ? { borderTop: 'none' } : undefined}
+    >
       <Flex
         flexDirection="column"
         minWidth={320}
@@ -122,7 +132,7 @@ export const StandaloneChatBodyPresenter = () => {
         borderRight="1px solid var(--rlm-base-color)"
       >
         <Flex flex={1} position="relative">
-          <Inbox isStandaloneChat />
+          <Inbox isStandaloneChat inDesktopWindow={inDesktopWindow} />
           <ResizeHandle onMouseDown={onMouseDownResizeHandle} />
         </Flex>
         <StandaloneChatPassportPreview

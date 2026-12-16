@@ -1,22 +1,28 @@
-import { FC, useCallback } from 'react';
+import { FC, useCallback, useEffect } from 'react';
 import { observer } from 'mobx-react';
 
 import { Icon } from '@holium/design-system/general';
 import { BarButton } from '@holium/design-system/os';
 
 import { useTrayApps } from 'renderer/apps/store';
-import { IRIS_TRAY, walletProvider } from 'renderer/apps/Wallet/walletProvider';
+import {
+  walletProvider,
+  walletTrayDimensions,
+} from 'renderer/apps/Wallet/walletProvider';
 import { calculateAnchorPoint } from 'renderer/lib/position';
 
 const position = 'top-left';
 const anchorOffset = { x: 4, y: 24 };
-// The Ethereum wallet's tray was 340 x 620.
-const dimensions = () =>
-  walletProvider() === 'iris' ? IRIS_TRAY : { height: 620, width: 340 };
+const dimensions = walletTrayDimensions;
 
 export const WalletTrayPresenter: FC = () => {
   const { activeApp, setActiveApp, setTrayAppCoords, setTrayAppDimensions } =
     useTrayApps();
+
+  // Iris only loads when it is the wallet: its provider then reaches apps.
+  useEffect(() => {
+    if (walletProvider() === 'iris') window.electron.app.irisInfo();
+  }, []);
 
   const onButtonClick = useCallback(
     (evt: any) => {

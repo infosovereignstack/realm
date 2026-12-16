@@ -143,74 +143,27 @@ const hideSystemCursorCss = `
   }
 `;
 
-const showSystemCursorCss = `
-  * {
-    cursor: auto !important;
-  }
-  *::before,
-  *::after {
-    cursor: auto !important;
-  }
-  *:hover {
-    cursor: auto !important;
-  }
-  *:active {
-    cursor: auto !important;
-  }
-  *:focus {
-    cursor: auto !important;
-  }
-  *:focus-within {
-    cursor: auto !important;
-  }
-  *:focus-visible {
-    cursor: auto !important;
-  }
-  *:focus:not(:focus-visible) {
-    cursor: auto !important;
-  }
-  /* Window corners: show that a click here resizes. More specific than
-     the rules above, so they win over them. */
-  .app-window-resize.resize-nw,
-  .app-window-resize.resize-nw:hover,
-  .app-window-resize.resize-nw:active,
-  .app-window-resize.resize-se,
-  .app-window-resize.resize-se:hover,
-  .app-window-resize.resize-se:active {
-    cursor: nwse-resize !important;
-  }
-  .app-window-resize.resize-ne,
-  .app-window-resize.resize-ne:hover,
-  .app-window-resize.resize-ne:active,
-  .app-window-resize.resize-sw,
-  .app-window-resize.resize-sw:hover,
-  .app-window-resize.resize-sw:active {
-    cursor: nesw-resize !important;
-  }
-  .app-window-resize.resize-n,
-  .app-window-resize.resize-n:hover,
-  .app-window-resize.resize-n:active,
-  .app-window-resize.resize-s,
-  .app-window-resize.resize-s:hover,
-  .app-window-resize.resize-s:active {
-    cursor: ns-resize !important;
-  }
-  .app-window-resize.resize-e,
-  .app-window-resize.resize-e:hover,
-  .app-window-resize.resize-e:active,
-  .app-window-resize.resize-w,
-  .app-window-resize.resize-w:hover,
-  .app-window-resize.resize-w:active {
-    cursor: ew-resize !important;
-  }
-`;
+// The hide CSS each page carries, so showing the cursor can take it away
+// again and leave the page's own cursors (pointer, text, resize) alone.
+const hiddenCssKeys = new WeakMap<Electron.WebContents, string>();
 
 const hideSystemCursor = (webContents: Electron.WebContents) => {
-  webContents.insertCSS(hideSystemCursorCss);
+  if (webContents.isDestroyed() || hiddenCssKeys.has(webContents)) return;
+  webContents
+    .insertCSS(hideSystemCursorCss)
+    .then((key) => hiddenCssKeys.set(webContents, key))
+    .catch(() => {});
+  // A new page starts without the CSS.
+  webContents.once('did-navigate', () =>
+    hiddenCssKeys.delete(webContents)
+  );
 };
 
 const showSystemCursor = (webContents: Electron.WebContents) => {
-  webContents.insertCSS(showSystemCursorCss);
+  const key = hiddenCssKeys.get(webContents);
+  if (!key || webContents.isDestroyed()) return;
+  hiddenCssKeys.delete(webContents);
+  webContents.removeInsertedCSS(key).catch(() => {});
 };
 
 const enableRealmCursor = () => {
@@ -262,6 +215,7 @@ const registerListeners = (
 
     if (realmCursorEnabled) {
       enableRealmCursor();
+      mouseOverlayWindow.webContents.send('enable-realm-cursor');
     } else {
       disableRealmCursor(mouseOverlayWindow);
     }
@@ -276,6 +230,10 @@ const registerListeners = (
     if (!enabled) return;
 
     enableRealmCursor();
+    // The overlay may have loaded while the cursor was off.
+    if (!mouseOverlayWindow.isDestroyed()) {
+      mouseOverlayWindow.webContents.send('enable-realm-cursor');
+    }
 
     if (reloadMouseWindow) {
       mouseOverlayWindow.reload();

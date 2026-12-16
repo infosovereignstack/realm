@@ -138,7 +138,7 @@ export const shipStore = ShipStore.create({
   settingsStore: {
     identity: '',
     isolationModeEnabled: false,
-    realmCursorEnabled: true,
+    realmCursorEnabled: false,
     profileColorForCursorEnabled: true,
     standaloneChatPersonalWallpaperEnabled: false,
     standaloneChatSpaceWallpaperEnabled: true,

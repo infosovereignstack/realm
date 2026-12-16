@@ -67,10 +67,27 @@ const WEIGHTS: Record<PetMischief, Record<Activity, number>> = {
   chaotic: { wander: 3, sit: 1, loaf: 0.6, nap: 0.4, stretch: 0.6, purr: 0.5, zoomies: 2, mouse: 1.5, pounce: 1.6, perch: 1, bat: 1.6, sticky: 1.2, comic: 0.6, pester: 0, tip: 0, block: 0 },
 };
 
-// Helper Bot (see pet.store helperBot): no naps, lots of help.
-const HELPER_WEIGHTS: Record<Activity, number> = {
-  wander: 2, sit: 0, loaf: 0, nap: 0, stretch: 0, purr: 0, zoomies: 0.6, mouse: 0,
-  pounce: 0, perch: 1, bat: 1, sticky: 0, comic: 0, pester: 3, tip: 2, block: 2,
+// Helper Bot (see pet.store helperBot), by mischief as the cats are: calm
+// mostly stands by and naps, playful helps now and then, chaotic never stops.
+const HELPER_WEIGHTS: Record<PetMischief, Record<Activity, number>> = {
+  calm: {
+    wander: 2, sit: 3, loaf: 2, nap: 2, stretch: 0, purr: 0, zoomies: 0, mouse: 0,
+    pounce: 0, perch: 1, bat: 0, sticky: 0, comic: 0, pester: 0.2, tip: 0.6, block: 0,
+  },
+  playful: {
+    wander: 3, sit: 2, loaf: 1, nap: 1, stretch: 0, purr: 0, zoomies: 0.3, mouse: 0,
+    pounce: 0, perch: 1, bat: 0.5, sticky: 0, comic: 0, pester: 1, tip: 1.2, block: 0.4,
+  },
+  chaotic: {
+    wander: 2, sit: 0, loaf: 0, nap: 0, stretch: 0, purr: 0, zoomies: 0.6, mouse: 0,
+    pounce: 0, perch: 1, bat: 1, sticky: 0, comic: 0, pester: 3, tip: 2, block: 2,
+  },
+};
+/** How long Helper Bot keeps quiet between remarks (ms), by mischief. */
+const HELPER_CHATTER: Record<PetMischief, [number, number]> = {
+  calm: [30000, 60000],
+  playful: [12000, 25000],
+  chaotic: [5000, 12000],
 };
 
 export const HELPER_LINES = [
@@ -210,7 +227,7 @@ export class PetBrain {
     this.last = performance.now();
     this.frame = requestAnimationFrame(this.tick);
     this.loop();
-    // Helper Bot can't keep quiet, whatever it's doing
+    // Helper Bot talks now and then (how often goes by mischief)
     this.chatterTimer = setInterval(() => this.chatter(), 1000);
   }
 
@@ -221,7 +238,11 @@ export class PetBrain {
   private chatter() {
     if (!this.helper || !this.view.visible || this.held || this.view.bubble) return;
     if (Date.now() < this.nextChatter) return;
-    this.nextChatter = Date.now() + rand(5000, 12000);
+    const mischief = petStore.settings.mischief;
+    // only a chaotic Helper Bot talks in its sleep
+    if (mischief !== 'chaotic' && (this.view.pose === 'sleep' || this.view.pose === 'loaf')) return;
+    const [lo, hi] = HELPER_CHATTER[mischief] ?? HELPER_CHATTER.chaotic;
+    this.nextChatter = Date.now() + rand(lo, hi);
     // its own line from Glurff, half the time
     this.helpSay(Math.random() < 0.5 ? oneOf(HELPER_BOT_LINES) : oneOf(HELPER_LINES));
   }
@@ -563,7 +584,7 @@ export class PetBrain {
       return;
     }
     if (this.helper) {
-      await this.activity(pick(HELPER_WEIGHTS));
+      await this.activity(pick(HELPER_WEIGHTS[petStore.settings.mischief] ?? HELPER_WEIGHTS.chaotic));
       return;
     }
     let next = pick(WEIGHTS[petStore.settings.mischief]);

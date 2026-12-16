@@ -59,6 +59,10 @@ export const DEFAULT_APP_WINDOW_DIMENSIONS: Record<string, Dimensions> = {
     width: 1200,
     height: 820,
   },
+  'os-chat': {
+    width: 980,
+    height: 720,
+  },
   pet: {
     width: 560,
     height: 720,

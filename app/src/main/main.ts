@@ -6,8 +6,8 @@ import { installTrunkBridge } from '../os/services/ship/trunk/trunk.bridge';
 import { checkForUpdates } from './AppUpdater';
 import { setRealmCursor } from './helpers/cursorSettings';
 import { isMac, isMacWithCameraNotch } from './helpers/env';
-import { loadIris } from './helpers/iris';
-import { windowWindow } from './helpers/fullscreen';
+import './helpers/iris'; // Iris loads when the wallet tray asks for it
+import { isUsableBounds, windowWindow } from './helpers/fullscreen';
 import { MenuBuilder } from './menu';
 import { getAssetPath } from './util';
 import {
@@ -70,7 +70,8 @@ export const bootRealm = () => {
   standaloneChatWindow = null;
   mouseOverlayWindow = null;
 
-  setRealmCursor(true);
+  // The system cursor until the ship's settings say otherwise.
+  setRealmCursor(false);
 
   let lastWindowMetadata = undefined;
   if (realmService) {
@@ -87,11 +88,11 @@ export const bootRealm = () => {
     if (realmService !== null && realmWindow !== null) {
       const lastWindowMetadata = realmService.getLastWindowMetadata();
       const isFullScreen = lastWindowMetadata.isFullscreen ?? true;
-      if (lastWindowMetadata.lastWindowBounds) {
+      if (isUsableBounds(lastWindowMetadata.lastWindowBounds)) {
         setTimeout(() => {
           realmWindow?.setFullScreen(isFullScreen);
-          if (lastWindowMetadata?.lastWindowBounds) {
-            realmWindow?.setBounds(lastWindowMetadata?.lastWindowBounds);
+          if (isUsableBounds(lastWindowMetadata?.lastWindowBounds)) {
+            realmWindow?.setBounds(lastWindowMetadata.lastWindowBounds);
           }
           realmWindow?.webContents.send('set-fullscreen', isFullScreen);
         }, 0);
@@ -183,8 +184,6 @@ app
   .whenReady()
   .then(() => {
     installTrunkBridge();
-    // the wallet: Iris, in the session Urbit apps use
-    loadIris();
     // Boot whatever the user last used.
     if (store.get('isStandaloneChat')) {
       bootStandaloneChat();
@@ -204,7 +203,7 @@ app
         realmService?.setLastFullscreenStatus(false);
       }
       const bounds = realmWindow?.getBounds();
-      if (bounds) {
+      if (isUsableBounds(bounds)) {
         realmService?.setLastWindowBounds(bounds);
       }
 

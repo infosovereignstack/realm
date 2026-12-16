@@ -8,9 +8,11 @@ import { DeepLinkHelper } from './helpers/deepLink';
 import { DevHelper } from './helpers/dev';
 import { isMacWithCameraNotch } from './helpers/env';
 import {
+  ensureUsableWindow,
   FullScreenHelper,
   fullScreenWindow,
   hasBeenExpanded,
+  isUsableBounds,
   windowWindow,
 } from './helpers/fullscreen';
 import { KeyHelper } from './helpers/key';
@@ -48,8 +50,10 @@ const getDefaultRealmWindowOptions = (
 
 export const createRealmWindow = (
   isFullscreen: boolean | undefined,
-  initialBounds: Partial<Electron.Rectangle> | undefined
+  savedBounds: Partial<Electron.Rectangle> | undefined
 ) => {
+  // A saved size too small to see, or on a screen that is gone, is no use.
+  const initialBounds = isUsableBounds(savedBounds) ? savedBounds : undefined;
   const frame = isMacWithCameraNotch() ? false : true;
   const newRealmWindow = new BrowserWindow(getDefaultRealmWindowOptions(frame));
   newRealmWindow.setMenuBarVisibility(false);
@@ -90,6 +94,8 @@ export const createRealmWindow = (
         newRealmWindow.setBounds(initialBounds);
       }
     }
+    // Once it has grown: check it did, and keep it from shrinking to nothing.
+    setTimeout(() => ensureUsableWindow(newRealmWindow), 1500);
   });
 
   // Open urls in the user's browser

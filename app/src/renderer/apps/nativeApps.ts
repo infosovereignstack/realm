@@ -90,6 +90,15 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
+  'os-chat': {
+    id: 'os-chat',
+    title: 'Chat',
+    type: 'native',
+    color: '#c9dcf3',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
   pet: {
     id: 'pet',
     title: 'Realm Pet',

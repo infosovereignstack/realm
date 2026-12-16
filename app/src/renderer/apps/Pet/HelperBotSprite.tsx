@@ -115,8 +115,7 @@ const GlurffBot = ({
 };
 
 /**
- * Helper Bot: the pet ~disden-talhes gets (and anyone who names their pet
- * "Helper Bot"). Same box as the kitty so the brain and bubbles line up.
+ * Helper Bot: the pet anyone gets by naming their pet "Helper Bot". Same box as the kitty so the brain and bubbles line up.
  * Eyes follow the pointer through --px/--py, set by the brain each frame.
  */
 export const HELPER_BOT_CSS = `

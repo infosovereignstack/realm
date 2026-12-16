@@ -20,6 +20,13 @@ const MISCHIEF: Record<PetMischief, string> = {
     'All of that, often, at a run. Sometimes changes your fonts to Comic Sans.',
 };
 
+/** The same choice, for a pet named Helper Bot. */
+const HELPER_MISCHIEF: Record<PetMischief, string> = {
+  calm: 'Mostly stands by and naps. Offers a tip now and then.',
+  playful: 'Follows your cursor now and then to offer help, and shares tips.',
+  chaotic: 'Helps constantly. Talks a lot, and stands in front of what you’re reading.',
+};
+
 /** Click the kitty at the top of the window to see what it can do. */
 const SHOWCASE: KittyPose[] = [
   'walk',
@@ -309,7 +316,7 @@ const PetAppPresenter = () => {
             }
           />
           <span style={{ fontSize: 12, opacity: 0.6 }}>
-            {MISCHIEF[settings.mischief]}
+            {(petStore.helperBot ? HELPER_MISCHIEF : MISCHIEF)[settings.mischief]}
           </span>
         </div>
       </div>

@@ -5,12 +5,15 @@ import { MouseState, PresenceArg } from '@holium/realm-presence';
 
 import { denormalizePosition } from '../../renderer/lib/window-manager';
 
+// Measured from the content area, where the mouse overlay sits: the outer
+// window's corner is above the title bar, which drew the cursor that much
+// below the pointer whenever Realm was not full screen.
 const getWebContentsPosition = (mainWindow: BrowserWindow) => {
   const screenPosition = screen.getCursorScreenPoint();
-  const mainWindowPosition = mainWindow.getPosition();
+  const content = mainWindow.getContentBounds();
   return {
-    x: screenPosition.x - mainWindowPosition[0],
-    y: screenPosition.y - mainWindowPosition[1],
+    x: screenPosition.x - content.x,
+    y: screenPosition.y - content.y,
   };
 };
 

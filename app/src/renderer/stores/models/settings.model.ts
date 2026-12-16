@@ -22,7 +22,7 @@ export const SettingsModel = types
         if (!setting) {
           self.identity = identity;
           self.isolationModeEnabled = false;
-          self.realmCursorEnabled = true;
+          self.realmCursorEnabled = false;
           self.profileColorForCursorEnabled = true;
           self.standaloneChatPersonalWallpaperEnabled = false;
           self.standaloneChatSpaceWallpaperEnabled = true;
@@ -32,6 +32,16 @@ export const SettingsModel = types
           self.identity = setting.identity;
           self.isolationModeEnabled = Boolean(setting.isolationModeEnabled);
           self.realmCursorEnabled = Boolean(setting.realmCursorEnabled);
+          // 0.0.17 made the system cursor the default: move everyone over
+          // once. The Realm cursor can still be turned on in Settings.
+          const migrated = `realm.systemCursorDefault.${setting.identity}`;
+          if (!localStorage.getItem(migrated)) {
+            localStorage.setItem(migrated, '1');
+            if (self.realmCursorEnabled) {
+              self.realmCursorEnabled = false;
+              SettingsIPC.set({ ...setting, realmCursorEnabled: 0 });
+            }
+          }
           self.profileColorForCursorEnabled = Boolean(
             setting.profileColorForCursorEnabled
           );
@@ -148,7 +158,7 @@ export const SettingsModel = types
       applySnapshot(self, {
         identity: '',
         isolationModeEnabled: false,
-        realmCursorEnabled: true,
+        realmCursorEnabled: false,
         profileColorForCursorEnabled: true,
         standaloneChatPersonalWallpaperEnabled: false,
         standaloneChatSpaceWallpaperEnabled: true,

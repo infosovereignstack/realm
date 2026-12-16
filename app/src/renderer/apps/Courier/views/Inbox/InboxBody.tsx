@@ -23,6 +23,8 @@ type Props = {
   onClickInbox: (path: string) => void;
   onClickNewInbox: () => void;
   onClickStandaloneChat: () => void;
+  /** Open the chat as a window on the Realm desktop (from the tray). */
+  onClickDesktopChat?: () => void;
 };
 
 export const InboxBody = ({
@@ -38,6 +40,7 @@ export const InboxBody = ({
   onClickInbox,
   onClickNewInbox,
   onClickStandaloneChat,
+  onClickDesktopChat,
 }: Props) => {
   const [searchString, setSearchString] = useState<string>('');
 
@@ -70,6 +73,18 @@ export const InboxBody = ({
             >
               <Icon name="ArrowLeftLine" size={22} opacity={0.6} />
             </Button.IconButton>
+          ) : onClickDesktopChat ? (
+            <Button.IconButton
+              className="realm-cursor-hover"
+              size={26}
+              title="Open Chat on the desktop"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickDesktopChat();
+              }}
+            >
+              <Icon name="Messages" size={24} opacity={0.8} />
+            </Button.IconButton>
           ) : (
             <Icon name="Messages" size={24} opacity={0.8} />
           )}
@@ -91,6 +106,7 @@ export const InboxBody = ({
           <Button.IconButton
             className="realm-cursor-hover"
             size={26}
+            title="Switch to Chat"
             onClick={onClickStandaloneChat}
           >
             <Icon name="Window" size={24} opacity={0.5} />

@@ -3,6 +3,7 @@ import {
   BrowserToolbar,
   BrowserToolbarProps,
 } from 'renderer/apps/Browser/Toolbar/BrowserToolbar';
+import { StandaloneChatBody } from 'renderer/apps/StandaloneChat/StandaloneChatBody';
 import { PetApp } from 'renderer/apps/Pet/PetApp';
 import { LexiconApp } from 'renderer/apps/Lexicon/LexiconApp';
 import { Notes } from 'renderer/apps/Notes/Notes';
@@ -16,6 +17,7 @@ export enum NativeAppId {
   Lexicon = 'os-lexicon',
   Trove = 'os-trove',
   Pet = 'pet',
+  Chat = 'os-chat',
 }
 
 export const getNativeAppWindow = {
@@ -40,6 +42,10 @@ export const getNativeAppWindow = {
   'os-notes': {
     titlebar: null,
     view: () => <Notes />,
+  },
+  'os-chat': {
+    titlebar: null,
+    view: () => <StandaloneChatBody inDesktopWindow />,
   },
   pet: {
     titlebar: null,

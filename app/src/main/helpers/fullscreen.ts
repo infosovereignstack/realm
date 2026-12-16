@@ -19,6 +19,49 @@ export const hasBeenExpanded = (window: BrowserWindow) => {
   return width > 200 && height > 50;
 };
 
+const MIN_WIDTH = 480;
+const MIN_HEIGHT = 360;
+
+/** Big enough to use, and its middle is on a screen that is still there. */
+export const isUsableBounds = (
+  b: Partial<Electron.Rectangle> | undefined
+): b is Electron.Rectangle => {
+  if (
+    !b ||
+    typeof b.x !== 'number' ||
+    typeof b.y !== 'number' ||
+    !b.width ||
+    !b.height ||
+    b.width < MIN_WIDTH ||
+    b.height < MIN_HEIGHT
+  ) {
+    return false;
+  }
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  return screen
+    .getAllDisplays()
+    .some(
+      ({ bounds: d }) =>
+        cx >= d.x && cx <= d.x + d.width && cy >= d.y && cy <= d.y + d.height
+    );
+};
+
+/**
+ * Realm starts as a 0x0 window that grows once its page is ready, and macOS
+ * can hand that size back when it leaves full screen, leaving a window too
+ * small to see in the middle of the screen. Put such a window back to the
+ * usual windowed size, and stop it from being made that small again.
+ */
+export const ensureUsableWindow = (window: BrowserWindow) => {
+  if (window.isDestroyed() || window.isMinimized()) return;
+  if (window.isFullScreen() || window.isSimpleFullScreen()) return;
+  if (!isUsableBounds(window.getBounds())) {
+    window.setBounds(getWindowedBounds());
+  }
+  window.setMinimumSize(MIN_WIDTH, MIN_HEIGHT);
+};
+
 export const getWindowedBounds = () => {
   const scaleFactor = screen.getPrimaryDisplay().scaleFactor;
   const width = 700 * (scaleFactor > 0 ? scaleFactor : 1);
@@ -120,6 +163,13 @@ const registerListeners = (
     mainWindow.setMenuBarVisibility(true);
 
     mouseWindow.setAlwaysOnTop(false);
+
+    // After macOS has finished restoring the window's frame.
+    setTimeout(() => ensureUsableWindow(mainWindow), 400);
+  });
+
+  mainWindow.on('restore', () => {
+    setTimeout(() => ensureUsableWindow(mainWindow), 100);
   });
 
   mainWindow.on('focus', () => {
