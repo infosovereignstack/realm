@@ -302,15 +302,9 @@ public class ShipClient {
         lastEventId = 0;
         lastAcked = 0;
         subKeys.clear();
-        // eyre makes the channel on its first PUT: say hello, then subscribe
-        JSONObject hi = new JSONObject();
-        hi.put("id", nextId.getAndIncrement());
-        hi.put("action", "poke");
-        hi.put("ship", ship.replace("~", ""));
-        hi.put("app", "hood");
-        hi.put("mark", "helm-hi");
-        hi.put("json", "Realm on Android");
-        JSONArray first = new JSONArray().put(hi);
+        // eyre makes the channel on its first PUT: our subscriptions, or with
+        // none yet an ack (a |hi would print in the ship's dojo each reconnect)
+        JSONArray first = new JSONArray();
         for (String key : new ArrayList<>(subs.keySet())) {
             String[] parts = key.split(" ", 2);
             int id = nextId.getAndIncrement();
@@ -323,6 +317,13 @@ public class ShipClient {
             a.put("app", parts[0]);
             a.put("path", parts[1]);
             first.put(a);
+        }
+        if (first.length() == 0) {
+            JSONObject ack = new JSONObject();
+            ack.put("id", nextId.getAndIncrement());
+            ack.put("action", "ack");
+            ack.put("event-id", 0);
+            first.put(ack);
         }
         put(first);
         running = true;

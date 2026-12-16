@@ -66,6 +66,26 @@ class S3Upload {
 
     /** PUTs [data] and returns its public URL. */
     String put(String ship, byte[] data, String contentType, String ext) throws Exception {
+        try {
+            return put(ship, data, contentType, ext, true);
+        } catch (Refused e) {
+            // public-read isn't for every storage: Cloudflare R2 answers 501, buckets
+            // with uniform access 400. Tlon retries without it too.
+            if (e.status != 400 && e.status != 501) throw e;
+            return put(ship, data, contentType, ext, false);
+        }
+    }
+
+    static class Refused extends IOException {
+        final int status;
+
+        Refused(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    private String put(String ship, byte[] data, String contentType, String ext, boolean acl) throws Exception {
         // a little shim, as the desktop has, for an endpoint that starts with the bucket
         String scheme = endpoint.startsWith("http://") ? "http" : "https";
         String host = endpoint.replaceFirst("^https?://", "").replaceAll("/+$", "");
@@ -81,11 +101,12 @@ class S3Upload {
         String payloadHash = hex(sha256(data));
         String type = contentType == null || contentType.isEmpty() ? "application/octet-stream" : contentType;
 
-        String signed = "content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date";
+        String signed = acl ? "content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date"
+                : "content-type;host;x-amz-content-sha256;x-amz-date";
         String canonical = "PUT\n" + path + "\n\n"
                 + "content-type:" + type + "\n"
                 + "host:" + host + "\n"
-                + "x-amz-acl:public-read\n"
+                + (acl ? "x-amz-acl:public-read\n" : "")
                 + "x-amz-content-sha256:" + payloadHash + "\n"
                 + "x-amz-date:" + amzDate + "\n\n"
                 + signed + "\n" + payloadHash;
@@ -104,7 +125,7 @@ class S3Upload {
         c.setReadTimeout(120000);
         c.setFixedLengthStreamingMode(data.length);
         c.setRequestProperty("Content-Type", type);
-        c.setRequestProperty("x-amz-acl", "public-read");
+        if (acl) c.setRequestProperty("x-amz-acl", "public-read");
         c.setRequestProperty("x-amz-content-sha256", payloadHash);
         c.setRequestProperty("x-amz-date", amzDate);
         c.setRequestProperty("Authorization", "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope
@@ -125,7 +146,9 @@ class S3Upload {
             } catch (Exception ignored) {
             }
             c.disconnect();
-            throw new IOException("Storage refused the upload (" + st + ")" + (err.contains("<Code>") ? ": " + between(err, "<Code>", "</Code>") : ""));
+            throw new Refused(st, "Storage refused the upload (" + st + ")"
+                    + (err.contains("<Code>") ? ": " + between(err, "<Code>", "</Code>") : "")
+                    + (err.contains("<Message>") ? " – " + between(err, "<Message>", "</Message>") : ""));
         }
         c.disconnect();
         if (!publicBase.isEmpty()) return publicBase.replaceAll("/+$", "") + "/" + encodePath(key);

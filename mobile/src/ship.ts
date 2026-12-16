@@ -26,15 +26,44 @@ interface ShipPlugin {
     event: 'fact',
     fn: (e: { app: string; path: string; json: string }) => void
   ): Promise<PluginListenerHandle>;
-  addListener(event: 'status', fn: (e: { status: string }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'open', fn: (e: { chat: string }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'appearance', fn: (e: { dark: boolean }) => void): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'status',
+    fn: (e: { status: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'open',
+    fn: (e: { chat: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'appearance',
+    fn: (e: { dark: boolean }) => void
+  ): Promise<PluginListenerHandle>;
   appearance(): Promise<{ dark: boolean }>;
-  addListener(event: 'call', fn: (e: { id: string; answer: boolean }) => void): Promise<PluginListenerHandle>;
-  upload(o: { data: string; contentType: string; ext: string }): Promise<{ url: string }>;
-  takeCall(o: { id: string }): Promise<{ id?: string; from?: string; offer?: string | null; at?: number }>;
+  addListener(
+    event: 'call',
+    fn: (e: { id: string; answer: boolean }) => void
+  ): Promise<PluginListenerHandle>;
+  upload(o: {
+    data: string;
+    contentType: string;
+    ext: string;
+  }): Promise<{ url: string }>;
+  takeCall(o: {
+    id: string;
+  }): Promise<{
+    id?: string;
+    from?: string;
+    offer?: string | null;
+    at?: number;
+  }>;
   callHandled(o: { id: string }): Promise<void>;
-  inCall(o: { peer: string | null; id?: string; out?: boolean; active?: boolean; why?: string }): Promise<void>;
+  inCall(o: {
+    peer: string | null;
+    id?: string;
+    out?: boolean;
+    active?: boolean;
+    why?: string;
+  }): Promise<void>;
   setSpeaker(o: { on: boolean }): Promise<void>;
   addListener(
     event: 'callAction',
@@ -48,8 +77,14 @@ interface ShipPlugin {
   updateInfo(o: { check?: boolean }): Promise<UpdateInfo>;
   setAutoUpdate(o: { on: boolean }): Promise<void>;
   installUpdate(): Promise<UpdateInfo>;
-  addListener(event: 'update', fn: (e: UpdateInfo) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'openUpdate', fn: () => void): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'update',
+    fn: (e: UpdateInfo) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'openUpdate',
+    fn: () => void
+  ): Promise<PluginListenerHandle>;
 }
 
 export type UpdateInfo = {
@@ -71,7 +106,10 @@ export type NotificationState = {
 
 export const Ship = registerPlugin<ShipPlugin>('Ship');
 
-export async function scry<T = any>(app: string, path: string): Promise<T | null> {
+export async function scry<T = any>(
+  app: string,
+  path: string
+): Promise<T | null> {
   try {
     const { json } = await Ship.scry({ app, path });
     return json ? (JSON.parse(json) as T) : null;
@@ -83,6 +121,34 @@ export async function scry<T = any>(app: string, path: string): Promise<T | null
 export function poke(app: string, mark: string, json: unknown) {
   return Ship.poke({ app, mark, json: JSON.stringify(json) });
 }
+
+/**
+ * Pokes with the newest version of a Tlon mark the ship takes. Tlon added
+ * the -2 marks in March 2026; a ship whose Tlon is older refuses them, and
+ * takes the same JSON (for what Realm sends) as -1. A refusal (nack) changes
+ * nothing on the ship, so trying again can't send twice; a timeout isn't
+ * retried. What works is kept for next time.
+ */
+export async function pokeTlon(app: string, base: string, json: unknown) {
+  const key = `realm-mark:${base}`;
+  const known = localStorage.getItem(key);
+  const order = known
+    ? [known, ...TLON_VERSIONS.filter((v) => v !== known)]
+    : TLON_VERSIONS;
+  let refused: unknown = null;
+  for (const v of order) {
+    try {
+      await poke(app, base + v, json);
+      if (v !== known) localStorage.setItem(key, v);
+      return;
+    } catch (e: any) {
+      if (e?.code !== 'nack') throw e;
+      refused ??= e;
+    }
+  }
+  throw refused;
+}
+const TLON_VERSIONS = ['-2', '-1'];
 
 type FactFn = (json: any) => void;
 const handlers = new Map<string, Set<FactFn>>();

@@ -18,7 +18,7 @@ import {
   undot,
   whomOfPath,
 } from './tlon/tlon';
-import { poke, scry } from './ship';
+import { poke, pokeTlon, scry } from './ship';
 
 export type Fragment = Record<string, any>;
 
@@ -49,7 +49,11 @@ export type Msg = {
   pending?: boolean;
 };
 
-export type Contact = { nickname: string; avatar: string | null; color: string };
+export type Contact = {
+  nickname: string;
+  avatar: string | null;
+  color: string;
+};
 
 let our = '';
 export const setOur = (ship: string) => {
@@ -61,7 +65,8 @@ export const getOur = () => our;
 // contacts
 
 export async function loadContacts(): Promise<Record<string, Contact>> {
-  const value = (f: any) => (f && typeof f === 'object' && 'value' in f ? f.value : f ?? null);
+  const value = (f: any) =>
+    f && typeof f === 'object' && 'value' in f ? f.value : f ?? null;
   for (const p of ['/v1/all', '/v1/book', '/all']) {
     const all = await scry<Record<string, any>>('contacts', p);
     if (!all || typeof all !== 'object' || !Object.keys(all).length) continue;
@@ -116,7 +121,12 @@ export async function loadInbox(): Promise<Convo[]> {
     });
   };
   for (const ship of dms ?? []) {
-    add({ path: dmPath(ship), whom: { kind: 'dm', ship: sig(ship) }, title: sig(ship), peer: sig(ship) });
+    add({
+      path: dmPath(ship),
+      whom: { kind: 'dm', ship: sig(ship) },
+      title: sig(ship),
+      peer: sig(ship),
+    });
   }
   for (const ship of invited ?? []) {
     add({
@@ -132,7 +142,10 @@ export async function loadInbox(): Promise<Convo[]> {
     add({
       path: clubPath(id),
       whom: { kind: 'club', id },
-      title: club?.meta?.title || team.filter((s) => s !== our).join(', ') || 'Group chat',
+      title:
+        club?.meta?.title ||
+        team.filter((s) => s !== our).join(', ') ||
+        'Group chat',
       image: club?.meta?.image || undefined,
       members: team,
     });
@@ -150,7 +163,9 @@ export async function loadInbox(): Promise<Convo[]> {
     }
   }
   // newest first; invitations on top
-  out.sort((a, b) => Number(!!b.invited) - Number(!!a.invited) || b.recency - a.recency);
+  out.sort(
+    (a, b) => Number(!!b.invited) - Number(!!a.invited) || b.recency - a.recency
+  );
   return out;
 }
 
@@ -164,7 +179,9 @@ export type GroupEntry = {
   recency: number;
 };
 
-export type InboxEntry = { kind: 'convo'; convo: Convo } | { kind: 'group'; group: GroupEntry };
+export type InboxEntry =
+  | { kind: 'convo'; convo: Convo }
+  | { kind: 'group'; group: GroupEntry };
 
 /** DMs and group DMs as they are; each group's channels folded into one row. */
 export function inboxEntries(convos: Convo[]): InboxEntry[] {
@@ -178,7 +195,14 @@ export function inboxEntries(convos: Convo[]): InboxEntry[] {
     const flag = c.whom.group;
     let g = groups.get(flag);
     if (!g) {
-      g = { flag, title: c.subtitle || flag, image: c.image, channels: [], unread: 0, recency: 0 };
+      g = {
+        flag,
+        title: c.subtitle || flag,
+        image: c.image,
+        channels: [],
+        unread: 0,
+        recency: 0,
+      };
       groups.set(flag, g);
       out.push({ kind: 'group', group: g });
     }
@@ -187,8 +211,11 @@ export function inboxEntries(convos: Convo[]): InboxEntry[] {
     g.recency = Math.max(g.recency, c.recency);
   }
   const invited = (e: InboxEntry) => e.kind === 'convo' && !!e.convo.invited;
-  const recency = (e: InboxEntry) => (e.kind === 'convo' ? e.convo.recency : e.group.recency);
-  return out.sort((a, b) => Number(invited(b)) - Number(invited(a)) || recency(b) - recency(a));
+  const recency = (e: InboxEntry) =>
+    e.kind === 'convo' ? e.convo.recency : e.group.recency;
+  return out.sort(
+    (a, b) => Number(invited(b)) - Number(invited(a)) || recency(b) - recency(a)
+  );
 }
 
 async function lightGroups() {
@@ -201,7 +228,8 @@ async function lightGroups() {
 }
 
 /** The activity summary per source, for refreshing unread counts. */
-export const loadActivity = () => scry<Record<string, any>>('activity', '/v4/activity');
+export const loadActivity = () =>
+  scry<Record<string, any>>('activity', '/v4/activity');
 
 // ---------------------------------------------------------------
 // messages
@@ -217,12 +245,18 @@ export async function loadHistory(path: string, count = 100): Promise<Msg[]> {
   const key = isChannel ? 'posts' : 'writs';
   const where = 'newest';
   const tail = (v: string) => {
-    if (whom.kind === 'dm') return `/${v}/dm/${whom.ship}/writs/${where}/${count}/heavy`;
-    if (whom.kind === 'club') return `/${v}/club/${whom.id}/writs/${where}/${count}/heavy`;
+    if (whom.kind === 'dm')
+      return `/${v}/dm/${whom.ship}/writs/${where}/${count}/heavy`;
+    if (whom.kind === 'club')
+      return `/${v}/club/${whom.id}/writs/${where}/${count}/heavy`;
     return `/${v}/${whom.nest}/posts/${where}/${count}/post`;
   };
   const known = historyVersion.get(key);
-  const versions = known ? [known] : isChannel ? ['v4', 'v3', 'v2', 'v1', 'v5'] : ['v4', 'v3', 'v2', 'v1'];
+  const versions = known
+    ? [known]
+    : isChannel
+    ? ['v4', 'v3', 'v2', 'v1', 'v5']
+    : ['v4', 'v3', 'v2', 'v1'];
   for (const v of versions) {
     const body = await scry<any>(app, tail(v));
     const posts = body?.[key];
@@ -239,7 +273,8 @@ export async function loadHistory(path: string, count = 100): Promise<Msg[]> {
   return [];
 }
 
-const authorOf = (a: any): string => sig(typeof a === 'string' ? a : a?.ship ?? '');
+const authorOf = (a: any): string =>
+  sig(typeof a === 'string' ? a : a?.ship ?? '');
 
 export function toMsg(post: any): Msg | null {
   const seal = post?.seal;
@@ -257,18 +292,27 @@ export function toMsg(post: any): Msg | null {
     fragments,
     cite,
     reacts,
-    replies: Object.keys(seal.replies ?? {}).length || Number(seal.meta?.replyCount ?? 0),
+    replies:
+      Object.keys(seal.replies ?? {}).length ||
+      Number(seal.meta?.replyCount ?? 0),
   };
 }
 
 /** A live event from %chat /v4 or %channels /v4, as a message for [path]. */
-export function eventFor(app: string, data: any): { path: string; msg?: Msg; deleted?: string } | null {
+export function eventFor(
+  app: string,
+  data: any
+): { path: string; msg?: Msg; deleted?: string } | null {
   if (app === 'chat') {
     const { whom: raw, id, response } = data ?? {};
-    if (typeof raw !== 'string' || typeof id !== 'string' || !response) return null;
+    if (typeof raw !== 'string' || typeof id !== 'string' || !response)
+      return null;
     const path = raw.startsWith('0v') ? clubPath(raw) : dmPath(raw);
     if (response.add?.essay) {
-      const msg = toMsg({ seal: { id, reacts: {}, replies: {} }, essay: response.add.essay });
+      const msg = toMsg({
+        seal: { id, reacts: {}, replies: {} },
+        essay: response.add.essay,
+      });
       return msg ? { path, msg } : null;
     }
     if ('del' in response) return { path, deleted: undot(id) };
@@ -281,7 +325,8 @@ export function eventFor(app: string, data: any): { path: string; msg?: Msg; del
     const wrap = response.post;
     if (!wrap?.id) return { path: `nest:${nest}` };
     const set = wrap['r-post']?.set;
-    if (set === null || set?.type === 'tombstone') return { path: `nest:${nest}`, deleted: undot(String(wrap.id)) };
+    if (set === null || set?.type === 'tombstone')
+      return { path: `nest:${nest}`, deleted: undot(String(wrap.id)) };
     if (set) {
       const msg = toMsg(set);
       return msg ? { path: `nest:${nest}`, msg } : null;
@@ -295,17 +340,35 @@ export function eventFor(app: string, data: any): { path: string; msg?: Msg; del
 // sending
 
 /** An uploaded file, sent the way the desktop does: images as images, the rest as links. */
-export type Attachment = { url: string; image: boolean; width?: number; height?: number };
+export type Attachment = {
+  url: string;
+  image: boolean;
+  width?: number;
+  height?: number;
+};
 
-export async function send(convo: Convo, text: string, replyTo?: Msg, attachments: Attachment[] = []) {
+export async function send(
+  convo: Convo,
+  text: string,
+  replyTo?: Msg,
+  attachments: Attachment[] = []
+) {
   const whom = convo.whom;
-  const fragments: { content: Record<string, string>; metadata?: any }[] = attachments.map((a): { content: Record<string, string>; metadata?: any } =>
-    a.image
-      ? { content: { image: a.url }, metadata: { width: String(a.width ?? 0), height: String(a.height ?? 0) } }
-      : { content: { link: a.url } }
-  );
+  const fragments: { content: Record<string, string>; metadata?: any }[] =
+    attachments.map((a): { content: Record<string, string>; metadata?: any } =>
+      a.image
+        ? {
+            content: { image: a.url },
+            metadata: {
+              width: String(a.width ?? 0),
+              height: String(a.height ?? 0),
+            },
+          }
+        : { content: { link: a.url } }
+    );
   // a file link and the text after it: a line apart, not run together
-  if (text && attachments.length && !attachments[attachments.length - 1].image) fragments.push({ content: { break: '' } });
+  if (text && attachments.length && !attachments[attachments.length - 1].image)
+    fragments.push({ content: { break: '' } });
   if (text) fragments.push({ content: { plain: text } });
   let cite: any;
   if (replyTo) {
@@ -321,20 +384,26 @@ export async function send(convo: Convo, text: string, replyTo?: Msg, attachment
   const post = essay(story, our, sent);
   if (whom.kind === 'dm') {
     // a DM someone opened with us waits for our yes; replying is one
-    if (convo.invited) await poke('chat', 'chat-dm-rsvp', { ship: whom.ship, ok: true }).catch(() => undefined);
+    if (convo.invited)
+      await poke('chat', 'chat-dm-rsvp', { ship: whom.ship, ok: true }).catch(
+        () => undefined
+      );
     const id = newWritId(our, sent);
-    await poke('chat', 'chat-dm-action-2', {
+    await pokeTlon('chat', 'chat-dm-action', {
       ship: whom.ship,
       diff: { id, delta: { add: { essay: post, time: null } } },
     });
   } else if (whom.kind === 'club') {
     const id = newWritId(our, sent);
-    await poke('chat', 'chat-club-action-2', {
+    await pokeTlon('chat', 'chat-club-action', {
       id: whom.id,
-      diff: { uid: '0v4', delta: { writ: { id, delta: { add: { essay: post, time: null } } } } },
+      diff: {
+        uid: '0v4',
+        delta: { writ: { id, delta: { add: { essay: post, time: null } } } },
+      },
     });
   } else {
-    await poke('channels', 'channel-action-2', {
+    await pokeTlon('channels', 'channel-action', {
       channel: { nest: whom.nest, action: { post: { add: post } } },
     });
   }
@@ -349,13 +418,20 @@ export async function react(convo: Convo, msg: Msg, emoji: string | null) {
     const post = emoji
       ? { 'add-react': { id: dotted(msg.id), ship: our, react: emoji } }
       : { 'del-react': { id: dotted(msg.id), ship: our } };
-    return poke('channels', 'channel-action-2', { channel: { nest: whom.nest, action: { post } } });
+    return pokeTlon('channels', 'channel-action', {
+      channel: { nest: whom.nest, action: { post } },
+    });
   }
-  const delta = emoji ? { 'add-react': { author: our, react: emoji } } : { 'del-react': our };
+  const delta = emoji
+    ? { 'add-react': { author: our, react: emoji } }
+    : { 'del-react': our };
   if (whom.kind === 'dm') {
-    return poke('chat', 'chat-dm-action-2', { ship: whom.ship, diff: { id: redotWrit(msg.id), delta } });
+    return pokeTlon('chat', 'chat-dm-action', {
+      ship: whom.ship,
+      diff: { id: redotWrit(msg.id), delta },
+    });
   }
-  return poke('chat', 'chat-club-action-2', {
+  return pokeTlon('chat', 'chat-club-action', {
     id: whom.id,
     diff: { uid: '0v4', delta: { writ: { id: redotWrit(msg.id), delta } } },
   });

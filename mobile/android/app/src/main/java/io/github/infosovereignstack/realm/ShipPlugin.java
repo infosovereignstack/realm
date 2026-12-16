@@ -366,6 +366,13 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
                 Object value = new JSONTokener(json).nextValue();
                 client.poke(app, mark, value);
                 call.resolve();
+            } catch (java.util.concurrent.TimeoutException e) {
+                // no answer in time: it may still have gone through
+                call.reject("Your ship didn’t answer in time", "timeout");
+            } catch (java.util.concurrent.ExecutionException e) {
+                // the agent refused it (a nack): nothing changed on the ship
+                Throwable c = e.getCause() == null ? e : e.getCause();
+                call.reject(String.valueOf(c.getMessage()), "nack");
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }
