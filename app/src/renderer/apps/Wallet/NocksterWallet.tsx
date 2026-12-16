@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toJS } from 'mobx';
 import { observer } from 'mobx-react';
 
@@ -11,6 +11,8 @@ import { useShipStore } from 'renderer/stores/ship.store';
 
 const DESK = 'nockster';
 const SOURCE_KEY = 'realm.nocksterSource';
+// Realm's distribution moon carries the %nockster desk.
+const DEFAULT_SOURCE = '~dister-dozzod-sarhut';
 
 const READY = ['installed', 'resuming', 'reviving'];
 
@@ -24,12 +26,26 @@ const NocksterWalletPresenter = () => {
   const { bazaarStore } = useShipStore();
   const { closeActiveApp } = useTrayApps();
   const [source, setSource] = useState(
-    () => localStorage.getItem(SOURCE_KEY) ?? ''
+    () => localStorage.getItem(SOURCE_KEY) || DEFAULT_SOURCE
   );
   const [error, setError] = useState('');
+  // Asked to install, but the ship hasn't reported the desk yet.
+  const [asked, setAsked] = useState(false);
 
   const app = bazaarStore.catalog.get(DESK);
   const status = app?.installStatus;
+
+  // Give up waiting after two minutes, so the form comes back.
+  useEffect(() => {
+    if (!asked) return;
+    const t = setTimeout(() => {
+      setAsked(false);
+      setError(
+        'Your ship hasn’t started the install yet. Check that it can reach the ship you install from, then try again.'
+      );
+    }, 120_000);
+    return () => clearTimeout(t);
+  }, [asked]);
 
   if (!loggedInAccount) return null;
 
@@ -63,7 +79,7 @@ const NocksterWalletPresenter = () => {
     );
   }
 
-  if (status === 'started') {
+  if (status === 'started' || (asked && !status)) {
     return (
       <Flex
         flex={1}
@@ -89,6 +105,7 @@ const NocksterWalletPresenter = () => {
     }
     setError('');
     localStorage.setItem(SOURCE_KEY, ship);
+    setAsked(true);
     bazaarStore.installApp(ship, DESK);
   };
 
@@ -105,8 +122,8 @@ const NocksterWalletPresenter = () => {
         Nockster
       </Text.Custom>
       <Text.Body opacity={0.7}>
-        Nockster is the Nockchain wallet Realm uses. It runs on your own ship,
-        so install the %nockster desk there first.
+        Nockster is the Nockchain wallet Realm uses. It runs on your own ship:
+        install it there once, and it opens here.
       </Text.Body>
       {status === 'failed' && (
         <Text.Body color="intent-alert">
@@ -117,7 +134,7 @@ const NocksterWalletPresenter = () => {
       <TextInput
         id="nockster-source"
         name="nockster-source"
-        placeholder="~sampel-palnet"
+        placeholder={DEFAULT_SOURCE}
         value={source}
         onChange={(e) => setSource((e.target as HTMLInputElement).value)}
         onKeyDown={(e) => e.key === 'Enter' && install()}
