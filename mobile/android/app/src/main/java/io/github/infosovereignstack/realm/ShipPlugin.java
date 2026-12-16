@@ -34,19 +34,25 @@ import java.util.concurrent.Executors;
 public class ShipPlugin extends Plugin implements ShipClient.Listener {
     private ShipClient client;
     private final ExecutorService io = Executors.newFixedThreadPool(4);
+    /** The page that's running, if any: the call's car and headset buttons reach it here. */
+    private static volatile ShipPlugin live;
     private String launchChat;
     private String launchCall;
     private boolean launchAnswer;
+    private boolean launchUpdate;
 
     @Override
     public void load() {
         client = ShipClient.get(getContext());
         client.addListener(this);
+        live = this;
         ShipService.makeChannels(getContext());
+        CallService.register(getContext());
         Intent start = getActivity().getIntent();
         launchChat = start.getStringExtra("open");
         launchCall = start.getStringExtra("call");
         launchAnswer = start.getBooleanExtra("answer", false);
+        launchUpdate = start.getBooleanExtra("update", false);
         if (client.isLoggedIn()) ShipService.start(getContext());
     }
 
@@ -59,6 +65,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
             o.put("answer", intent.getBooleanExtra("answer", false));
             notifyListeners("call", o, true);
         }
+        if (intent.getBooleanExtra("update", false)) notifyListeners("openUpdate", new JSObject(), true);
         String chat = intent.getStringExtra("open");
         if (chat != null) {
             JSObject o = new JSObject();
@@ -127,18 +134,125 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         call.resolve();
     }
 
-    /** Call mode on (peer) or off (no peer): audio routing and the microphone in the background. */
+    /** Call mode on (peer, id, out, active) or off (no peer; why): Android's side of the call. */
     @PluginMethod
     public void inCall(PluginCall call) {
-        String peer = call.getString("peer");
-        ShipService.setInCall(getContext(), peer);
+        ShipService.setInCall(getContext(), call.getString("peer"), call.getString("id"),
+                Boolean.TRUE.equals(call.getBoolean("out", false)),
+                Boolean.TRUE.equals(call.getBoolean("active", false)),
+                call.getString("why"));
         call.resolve();
+    }
+
+    private static boolean pageAlive() {
+        ShipPlugin p = live;
+        return p != null && p.getActivity() != null && !p.getActivity().isDestroyed();
+    }
+
+    /** A call to adopt (and answer), for the running page. False if there is none. */
+    static boolean emitCall(String id, boolean answer) {
+        if (!pageAlive()) return false;
+        JSObject o = new JSObject();
+        o.put("id", id);
+        o.put("answer", answer);
+        live.notifyListeners("call", o, true);
+        return true;
+    }
+
+    /** decline or hangup, from the car or a headset. False if no page is running. */
+    static boolean emitCallAction(String id, String action) {
+        if (!pageAlive()) return false;
+        JSObject o = new JSObject();
+        o.put("id", id);
+        o.put("action", action);
+        live.notifyListeners("callAction", o);
+        return true;
+    }
+
+    /** Where Android sends the call's audio now (speaker, bluetooth, wired, earpiece). */
+    static void emitAudio(String route, boolean bluetooth) {
+        if (!pageAlive()) return;
+        JSObject o = new JSObject();
+        o.put("route", route);
+        o.put("bluetooth", bluetooth);
+        live.notifyListeners("callAudio", o, true);
     }
 
     @PluginMethod
     public void setSpeaker(PluginCall call) {
         Calls.speaker(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false)));
         call.resolve();
+    }
+
+    // ---------------------------------------------------------------
+    // updates (Updater.java)
+
+    private static JSObject updateState() {
+        JSObject o = new JSObject();
+        Updater.Release r = Updater.known();
+        o.put("current", BuildConfig.VERSION_NAME);
+        o.put("latest", r == null ? null : r.version);
+        o.put("notes", r == null ? null : r.notes);
+        o.put("state", Updater.state());
+        o.put("percent", Updater.percent());
+        o.put("error", Updater.error());
+        return o;
+    }
+
+    static void emitUpdate() {
+        if (pageAlive()) live.notifyListeners("update", updateState(), true);
+    }
+
+    /** What's known about updates; with check, asks GitHub first. */
+    @PluginMethod
+    public void updateInfo(PluginCall call) {
+        boolean check = Boolean.TRUE.equals(call.getBoolean("check", false));
+        io.execute(() -> {
+            String failed = null;
+            if (check) {
+                try {
+                    Updater.check(getContext());
+                } catch (Exception e) {
+                    failed = e.getMessage() == null ? "Couldn’t reach GitHub" : e.getMessage();
+                }
+            }
+            JSObject o = updateState();
+            o.put("auto", Updater.auto(getContext()));
+            if (failed != null) o.put("checkError", failed);
+            call.resolve(o);
+        });
+    }
+
+    @PluginMethod
+    public void setAutoUpdate(PluginCall call) {
+        Updater.setAuto(getContext(), Boolean.TRUE.equals(call.getBoolean("on", true)));
+        call.resolve();
+    }
+
+    /** Downloads and installs the newest release; Android asks the user to confirm. */
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        if (!Updater.allowed(getContext())) {
+            // once: Settings → Install unknown apps → Realm
+            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getContext().getPackageName()));
+            startActivityForResult(call, i, "afterAllowInstalls");
+            return;
+        }
+        io.execute(() -> {
+            try {
+                Updater.fetchAndInstall(getContext(), false);
+                call.resolve(updateState());
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "The update failed" : e.getMessage());
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void afterAllowInstalls(PluginCall call, ActivityResult result) {
+        if (Updater.allowed(getContext())) installUpdate(call);
+        else call.reject("Realm can only update itself once it may install apps", "not-allowed");
     }
 
     /** Whether Android is in dark mode; the page can't always tell by itself. */
@@ -160,6 +274,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
 
     @Override
     protected void handleOnDestroy() {
+        if (live == this) live = null;
         client.removeListener(this);
         io.shutdown();
     }
@@ -192,6 +307,8 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         o.put("launchChat", launchChat);
         o.put("launchCall", launchCall);
         o.put("launchAnswer", launchAnswer);
+        o.put("launchUpdate", launchUpdate);
+        launchUpdate = false;
         launchChat = null;
         launchCall = null;
         launchAnswer = false;

@@ -81,14 +81,33 @@ public class ShipService extends Service implements ShipClient.Listener {
         msgs.setDescription("Direct messages and mentions, as you set them in Tlon");
         nm.createNotificationChannel(msgs);
         Calls.makeChannel(ctx);
+        Updater.makeChannel(ctx);
     }
 
-    /** Starts or ends call mode (from the UI, while it is on screen). */
-    static void setInCall(Context ctx, String peer) {
+    /**
+     * Call mode, from the page: [peer] and call [id] while a call is on
+     * ([out] if we placed it, [active] once it connects), no peer when it
+     * ends ([why]: how, for Android). Mirrors the call to Android (CallService),
+     * routes its audio, and holds the microphone in the background.
+     */
+    static void setInCall(Context ctx, String peer, String id, boolean out, boolean active, String why) {
+        boolean was = inCallWith != null;
         inCallWith = peer;
-        Calls.callAudio(ctx, peer != null);
+        if (peer != null && id != null) {
+            if (out) CallService.placeOut(ctx, id, peer, nameOf(peer));
+            if (!out || active) CallService.activate(id);
+        } else if (peer == null) {
+            CallService.endAll(CallService.causeOf(why));
+        }
+        if (was != (peer != null)) Calls.callAudio(ctx, peer != null);
         ShipService s = instance;
         if (s != null) s.goForeground();
+    }
+
+    /** What the user calls [ship] (its nickname), when the service knows. */
+    static String nameOf(String ship) {
+        ShipService s = instance;
+        return s == null ? ship : s.name(ship);
     }
 
     @Override
@@ -99,21 +118,25 @@ public class ShipService extends Service implements ShipClient.Listener {
         client.addListener(this);
         exec = Executors.newSingleThreadScheduledExecutor();
         instance = this;
+        CallService.register(this);
     }
 
     /** Foreground, and during a call also with the microphone, so the call goes on in the background. */
     private void goForeground() {
         Notification n = ongoing(client.getStatus());
-        int type = 0;
-        if (Build.VERSION.SDK_INT >= 34) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING;
-        if (inCallWith != null && Build.VERSION.SDK_INT >= 30) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-        try {
-            ServiceCompat.startForeground(this, ONGOING_ID, n, type);
-        } catch (Exception e) {
-            // no microphone permission yet: stay a plain messaging service
-            Log.w(TAG, "foreground", e);
-            ServiceCompat.startForeground(this, ONGOING_ID, n,
-                    Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING : 0);
+        int plain = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING : 0;
+        int mic = plain | (Build.VERSION.SDK_INT >= 30 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
+        int call = mic | (Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL : 0);
+        // during a call: the microphone (and, where Android has it, the call type)
+        int[] tries = inCallWith == null ? new int[]{plain} : new int[]{call, mic, plain};
+        for (int type : tries) {
+            try {
+                ServiceCompat.startForeground(this, ONGOING_ID, n, type);
+                return;
+            } catch (Exception e) {
+                // no microphone permission yet, say: try with less
+                Log.w(TAG, "foreground " + type, e);
+            }
         }
     }
 
@@ -156,6 +179,8 @@ public class ShipService extends Service implements ShipClient.Listener {
             if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) {
                 refreshNames();
                 checkTrunk();
+                // updates: looks every 6 hours (Updater), off this thread: a download takes a while
+                new Thread(() -> Updater.maybeUpdate(getApplicationContext()), "realm-update").start();
             }
             if (client.isRunning()) {
                 backoffMs = 2000;

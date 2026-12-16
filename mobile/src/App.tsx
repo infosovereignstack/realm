@@ -21,13 +21,22 @@ import { Inbox } from './Inbox';
 import { Chat } from './Chat';
 import { Settings } from './Settings';
 import { Call } from './Call';
-import { type CallState, adoptCall, initCalls, onCall, startCall } from './calls';
+import {
+  type CallState,
+  adoptCall,
+  initCalls,
+  onCall,
+  startCall,
+} from './calls';
 
 type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
-  const [saved, setSaved] = useState<{ ship: string | null; url: string | null }>({ ship: null, url: null });
+  const [saved, setSaved] = useState<{
+    ship: string | null;
+    url: string | null;
+  }>({ ship: null, url: null });
   const [status, setStatus] = useState('offline');
   const [convos, setConvos] = useState<Convo[]>([]);
   const [contacts, setContacts] = useState<Record<string, Contact>>({});
@@ -44,6 +53,7 @@ export default function App() {
   const callRef = useRef(call);
   callRef.current = call;
   const pendingCall = useRef<{ id: string; answer: boolean } | null>(null);
+  const [update, setUpdate] = useState<string | null>(null);
 
   const previewsRef = useRef(previews);
   previewsRef.current = previews;
@@ -66,7 +76,11 @@ export default function App() {
       list.some((c) => c.path === path && c.recency < sent)
         ? list
             .map((c) => (c.path === path ? { ...c, recency: sent } : c))
-            .sort((a, b) => Number(!!b.invited) - Number(!!a.invited) || b.recency - a.recency)
+            .sort(
+              (a, b) =>
+                Number(!!b.invited) - Number(!!a.invited) ||
+                b.recency - a.recency
+            )
         : list
     );
   }, []);
@@ -87,7 +101,10 @@ export default function App() {
     setGroup(flag);
     // the channels further down the list have no preview yet
     const missing = convosRef.current.filter(
-      (c) => c.whom.kind === 'channel' && c.whom.group === flag && !previewsRef.current[c.path]
+      (c) =>
+        c.whom.kind === 'channel' &&
+        c.whom.group === flag &&
+        !previewsRef.current[c.path]
     );
     loadPreviews(missing);
   }, []);
@@ -143,7 +160,9 @@ export default function App() {
     }
     // always: a notification can open a chat before the inbox has heard of its unreads
     markRead(c);
-    setConvos((list) => list.map((x) => (x.path === c.path ? { ...x, unread: 0 } : x)));
+    setConvos((list) =>
+      list.map((x) => (x.path === c.path ? { ...x, unread: 0 } : x))
+    );
   }, []);
 
   const closeConvo = useCallback(() => {
@@ -160,9 +179,20 @@ export default function App() {
       setSaved({ ship: s.ship, url: s.url });
       setStatus(s.status);
       if (s.launchChat) pendingOpen.current = s.launchChat;
-      if (s.launchCall) pendingCall.current = { id: s.launchCall, answer: s.launchAnswer };
+      if (s.launchCall)
+        pendingCall.current = { id: s.launchCall, answer: s.launchAnswer };
       if (s.loggedIn && s.ship) start(s.ship);
       else setScreen('login');
+      if (s.launchUpdate && s.loggedIn) setScreen('settings');
+      // a newer Realm? (the service also looks every few hours)
+      Ship.updateInfo({ check: true })
+        .then((i) => setUpdate(i.latest))
+        .catch(() => undefined);
+    });
+    Ship.addListener('update', (i) => setUpdate(i.latest));
+    Ship.addListener('openUpdate', () => {
+      if (screenRef.current !== 'login' && screenRef.current !== 'starting')
+        setScreen('settings');
     });
     Ship.addListener('status', (e) => setStatus(e.status));
     onCall(setCall);
@@ -174,14 +204,17 @@ export default function App() {
     });
     CapApp.addListener('backButton', () => {
       // a call stays on; back just leaves Realm
-      if (callRef.current && callRef.current.phase !== 'ended') CapApp.minimizeApp();
+      if (callRef.current && callRef.current.phase !== 'ended')
+        CapApp.minimizeApp();
       else if (screenRef.current === 'chat') closeConvo();
-      else if (screenRef.current === 'inbox' && groupRef.current) setGroup(null);
+      else if (screenRef.current === 'inbox' && groupRef.current)
+        setGroup(null);
       else if (screenRef.current === 'settings') setScreen('inbox');
       else CapApp.minimizeApp();
     });
     CapApp.addListener('resume', () => {
-      if (screenRef.current === 'login' || screenRef.current === 'starting') return;
+      if (screenRef.current === 'login' || screenRef.current === 'starting')
+        return;
       refreshInbox();
       const c = openRef.current;
       if (c) loadHistory(c.path).then(setMsgs);
@@ -200,10 +233,23 @@ export default function App() {
           list
             .map((c) => {
               const sum = act[c.source];
-              const unread = openRef.current?.path === c.path ? 0 : sum ? Number(sum.count ?? 0) : c.unread;
-              return { ...c, unread, recency: Math.max(c.recency, Number(sum?.recency ?? 0)) };
+              const unread =
+                openRef.current?.path === c.path
+                  ? 0
+                  : sum
+                  ? Number(sum.count ?? 0)
+                  : c.unread;
+              return {
+                ...c,
+                unread,
+                recency: Math.max(c.recency, Number(sum?.recency ?? 0)),
+              };
             })
-            .sort((a, b) => Number(!!b.invited) - Number(!!a.invited) || b.recency - a.recency)
+            .sort(
+              (a, b) =>
+                Number(!!b.invited) - Number(!!a.invited) ||
+                b.recency - a.recency
+            )
         );
       }, 800);
     };
@@ -213,27 +259,40 @@ export default function App() {
       let path = ev.path;
       if (path.startsWith('nest:')) {
         const nest = path.slice(5);
-        const c = convosRef.current.find((x) => x.whom.kind === 'channel' && x.whom.nest === nest);
+        const c = convosRef.current.find(
+          (x) => x.whom.kind === 'channel' && x.whom.nest === nest
+        );
         if (!c) return;
         path = c.path;
       }
       const isOpen = openRef.current?.path === path;
       if (ev.msg) {
         const msg = ev.msg;
-        setPreviews((p) => ({ ...p, [path]: (msg.author === getOur() ? 'You: ' : '') + fragmentsText(msg.fragments) }));
+        setPreviews((p) => ({
+          ...p,
+          [path]:
+            (msg.author === getOur() ? 'You: ' : '') +
+            fragmentsText(msg.fragments),
+        }));
         bump(path, msg.sent);
         if (isOpen) {
           setMsgs((list) => {
-            if (list.some((m) => m.id === msg.id)) return list.map((m) => (m.id === msg.id ? msg : m));
+            if (list.some((m) => m.id === msg.id))
+              return list.map((m) => (m.id === msg.id ? msg : m));
             // our own message came back: it replaces the one we drew while sending
             const text = fragmentsText(msg.fragments);
             const pending = list.findIndex(
-              (m) => m.pending && m.author === msg.author && fragmentsText(m.fragments) === text
+              (m) =>
+                m.pending &&
+                m.author === msg.author &&
+                fragmentsText(m.fragments) === text
             );
-            const rest = pending >= 0 ? list.filter((_, i) => i !== pending) : list;
+            const rest =
+              pending >= 0 ? list.filter((_, i) => i !== pending) : list;
             return [...rest, msg].sort((a, b) => a.sent - b.sent);
           });
-          if (msg.author !== getOur() && openRef.current) markRead(openRef.current);
+          if (msg.author !== getOur() && openRef.current)
+            markRead(openRef.current);
         }
       } else if (ev.deleted && isOpen) {
         setMsgs((list) => list.filter((m) => m.id !== ev.deleted));
@@ -246,7 +305,10 @@ export default function App() {
       if (!convosRef.current.some((c) => c.path === path)) refreshInbox();
       else refreshUnread();
     };
-    const stops = [watch('chat', '/v4', onEvent('chat')), watch('channels', '/v4', onEvent('channels'))];
+    const stops = [
+      watch('chat', '/v4', onEvent('chat')),
+      watch('channels', '/v4', onEvent('channels')),
+    ];
     return () => stops.forEach((s) => s());
   }, [screen === 'login' || screen === 'starting']);
 
@@ -304,7 +366,9 @@ export default function App() {
             setConvos((list) => list.map((x) => (x.path === c.path ? c : x)));
           }}
           onCall={
-            canCall && open.whom.kind === 'dm' ? () => startCall((open.whom as { ship: string }).ship) : undefined
+            canCall && open.whom.kind === 'dm'
+              ? () => startCall((open.whom as { ship: string }).ship)
+              : undefined
           }
         />
         {overlay}
@@ -320,6 +384,7 @@ export default function App() {
         status={status}
         loading={loadingInbox}
         needsSetup={needsSetup}
+        update={update}
         group={group}
         onOpen={openConvo}
         onOpenGroup={openGroup}

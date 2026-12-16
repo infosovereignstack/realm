@@ -10,6 +10,7 @@ interface ShipPlugin {
     launchChat: string | null;
     launchCall: string | null;
     launchAnswer: boolean;
+    launchUpdate: boolean;
   }>;
   login(o: { url: string; code: string }): Promise<{ ship: string }>;
   logout(): Promise<void>;
@@ -33,9 +34,34 @@ interface ShipPlugin {
   upload(o: { data: string; contentType: string; ext: string }): Promise<{ url: string }>;
   takeCall(o: { id: string }): Promise<{ id?: string; from?: string; offer?: string | null; at?: number }>;
   callHandled(o: { id: string }): Promise<void>;
-  inCall(o: { peer: string | null }): Promise<void>;
+  inCall(o: { peer: string | null; id?: string; out?: boolean; active?: boolean; why?: string }): Promise<void>;
   setSpeaker(o: { on: boolean }): Promise<void>;
+  addListener(
+    event: 'callAction',
+    fn: (e: { id: string; action: 'decline' | 'hangup' }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: 'callAudio',
+    fn: (e: { route: string; bluetooth: boolean }) => void
+  ): Promise<PluginListenerHandle>;
+  // updates (Updater.java)
+  updateInfo(o: { check?: boolean }): Promise<UpdateInfo>;
+  setAutoUpdate(o: { on: boolean }): Promise<void>;
+  installUpdate(): Promise<UpdateInfo>;
+  addListener(event: 'update', fn: (e: UpdateInfo) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'openUpdate', fn: () => void): Promise<PluginListenerHandle>;
 }
+
+export type UpdateInfo = {
+  current: string;
+  latest: string | null;
+  notes: string | null;
+  state: 'idle' | 'checking' | 'downloading' | 'installing' | 'failed';
+  percent: number;
+  error: string | null;
+  auto?: boolean;
+  checkError?: string;
+};
 
 export type NotificationState = {
   allowed: boolean;

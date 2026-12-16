@@ -42,12 +42,14 @@ class Calls {
     static class Incoming {
         final String id;
         final String from;
+        final String title; // what the user calls them
         volatile String offer;
         final long at = System.currentTimeMillis();
 
-        Incoming(String id, String from) {
+        Incoming(String id, String from, String title) {
             this.id = id;
             this.from = from;
+            this.title = title;
         }
     }
 
@@ -87,12 +89,14 @@ class Calls {
             if (s.has("ring")) {
                 String id = s.getJSONObject("ring").optString("id");
                 if (id.startsWith("room/") || ringing.containsKey(id)) return;
-                ringing.put(id, new Incoming(id, from));
-                if (ShipService.appVisible) startTone(ctx);
-                else notifyIncoming(ctx, id, from, name.apply(from));
+                Incoming in = new Incoming(id, from, name.apply(from));
+                ringing.put(id, in);
+                // Android rings it (and a car or headset with it); else we do
+                if (!CallService.ringIn(ctx, in)) showIncoming(ctx, id);
                 main.postDelayed(() -> {
                     if (ringing.remove(id) != null) {
                         cancel(ctx, id);
+                        CallService.end(id, android.telecom.DisconnectCause.MISSED);
                         missed(ctx, from, name.apply(from));
                     }
                 }, RING_MS);
@@ -105,6 +109,7 @@ class Calls {
                 Incoming in = ringing.remove(o.optString("id"));
                 if (in != null) {
                     cancel(ctx, in.id);
+                    CallService.end(in.id, android.telecom.DisconnectCause.MISSED);
                     missed(ctx, in.from, name.apply(in.from));
                 }
             }
@@ -117,6 +122,64 @@ class Calls {
     static void end(Context ctx, String id) {
         ringing.remove(id);
         cancel(ctx, id);
+    }
+
+    /** Rings [id]: in the app if it's on screen, else Android's call notification. */
+    static void showIncoming(Context ctx, String id) {
+        Incoming in = ringing.get(id);
+        if (in == null) return;
+        if (ShipService.appVisible) startTone(ctx);
+        else notifyIncoming(ctx, in.id, in.from, in.title);
+    }
+
+    /** Answered on the car, a headset or a watch: the page answers (opening Realm if it must). */
+    static void answerFromSystem(Context ctx, String id) {
+        cancel(ctx, id); // stop ringing; the page still takes the ring and offer
+        boolean live = ShipPlugin.emitCall(id, true);
+        Intent open = new Intent(ctx, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("call", id);
+        if (!live) open.putExtra("answer", true);
+        try {
+            ctx.startActivity(open); // bring the call screen up, where Android allows it
+        } catch (Exception e) {
+            Log.w(TAG, "open for call", e);
+        }
+    }
+
+    /** Declined on the car, a headset or a watch. */
+    static void declineFromSystem(Context ctx, String id, String from) {
+        end(ctx, id);
+        CallService.end(id, android.telecom.DisconnectCause.REJECTED);
+        if (!ShipPlugin.emitCallAction(id, "decline")) sendAsync(ctx, from, "reject", id);
+    }
+
+    /** Hung up on the car or headset. */
+    static void hangupFromSystem(Context ctx, String id, String peer) {
+        if (ringing.containsKey(id)) { // still ringing here: that's a decline
+            declineFromSystem(ctx, id, peer);
+            return;
+        }
+        CallService.end(id, android.telecom.DisconnectCause.LOCAL);
+        if (!ShipPlugin.emitCallAction(id, "hangup")) sendAsync(ctx, peer, "hangup", id);
+    }
+
+    /** The volume key while ringing: quiet, but still ringing. */
+    static void silence(Context ctx, String id) {
+        stopTone();
+    }
+
+    private static void sendAsync(Context ctx, String to, String kind, String id) {
+        new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject().put("id", id);
+                if ("reject".equals(kind)) body.put("reason", "declined");
+                JSONObject send = new JSONObject().put("ship", to).put("sig", new JSONObject().put(kind, body));
+                ShipClient.get(ctx).poke("trunk", "trunk-action", new JSONObject().put("send", send));
+            } catch (Exception e) {
+                Log.w(TAG, kind, e);
+            }
+        }).start();
     }
 
     private static void cancel(Context ctx, String id) {
@@ -212,7 +275,13 @@ class Calls {
         AudioManager am = ctx.getSystemService(AudioManager.class);
         if (on) {
             am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            // a headset or car first; Android does the same once it holds the call
+            if (CallService.lines.isEmpty()) speaker(ctx, false);
         } else {
+            if (Build.VERSION.SDK_INT < 31 && am.isBluetoothScoOn()) {
+                am.stopBluetoothSco();
+                am.setBluetoothScoOn(false);
+            }
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
             else am.setSpeakerphoneOn(false);
             am.setMode(AudioManager.MODE_NORMAL);
@@ -221,6 +290,7 @@ class Calls {
 
     /** Loudspeaker or earpiece (a headset, when one is in, wins either way). */
     static void speaker(Context ctx, boolean on) {
+        if (CallService.route(on)) return; // Android holds the call: ask it
         AudioManager am = ctx.getSystemService(AudioManager.class);
         if (Build.VERSION.SDK_INT >= 31) {
             int want = on ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
@@ -240,6 +310,16 @@ class Calls {
             }
         } else {
             am.setSpeakerphoneOn(on);
+            if (!on && am.isBluetoothScoAvailableOffCall()
+                    && am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).length > 0) {
+                for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                        am.startBluetoothSco();
+                        am.setBluetoothScoOn(true);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -255,6 +335,7 @@ class Calls {
             String from = intent.getStringExtra("from");
             if (id == null || from == null) return;
             end(ctx, id);
+            CallService.end(id, android.telecom.DisconnectCause.REJECTED);
             PendingResult done = goAsync();
             new Thread(() -> {
                 try {

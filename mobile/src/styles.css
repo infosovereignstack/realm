@@ -21,6 +21,7 @@
   --line: rgba(0, 0, 0, 0.07);
   --bubble: #ffffff;
   --bubble-mine: #4e9efd;
+  --on-text: #ffffff; /* on a --text background */
   --top: max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 0px);
   --bottom: max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 0px);
 }
@@ -34,6 +35,7 @@
   --input: rgba(255, 255, 255, 0.08);
   --line: rgba(255, 255, 255, 0.08);
   --bubble: rgba(255, 255, 255, 0.1);
+  --on-text: #17171a;
 }
 
 * {
@@ -368,8 +370,8 @@ textarea {
   height: 20px;
   padding: 0 6px;
   border-radius: 10px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--text);
+  color: var(--on-text);
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
@@ -881,6 +883,67 @@ textarea {
   align-items: flex-end;
   min-height: 110px;
 }
+.call-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  position: relative;
+}
+.call-actions.row {
+  min-height: 0;
+}
+.call-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.call-note {
+  font-size: 14px;
+  color: #ffb4b4;
+}
+/* video: theirs fills the screen, ours sits in a corner */
+.call.video {
+  background: #000;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  padding-top: calc(var(--top) + 28px);
+}
+.call.video .call-who,
+.call.video .call-controls {
+  position: relative;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+.call-theirs {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+.call-ours {
+  position: absolute;
+  z-index: 1;
+  right: 16px;
+  top: calc(var(--top) + 16px);
+  width: 104px;
+  height: 148px;
+  object-fit: cover;
+  border-radius: 14px;
+  background: #222;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+.call:not(.video) .call-ours {
+  top: auto;
+  bottom: calc(var(--bottom) + 220px);
+}
+.call-ours.mirror {
+  transform: scaleX(-1);
+}
 .call-btn {
   display: flex;
   flex-direction: column;
@@ -914,4 +977,37 @@ textarea {
   10%, 30% { transform: rotate(-14deg); }
   20%, 40% { transform: rotate(14deg); }
   50% { transform: rotate(0); }
+}
+
+/* settings: appearance and updates */
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  margin: 10px 0 4px;
+  border-radius: 10px;
+  background: var(--input);
+}
+.segmented button {
+  flex: 1;
+  height: 34px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 14px;
+}
+.segmented button.on {
+  background: var(--text);
+  color: var(--on-text);
+  font-weight: 500;
+}
+.step.toggle input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--text);
+}
+.card-text.error {
+  color: #e5484d;
+}
+.btn:disabled {
+  opacity: 0.6;
 }

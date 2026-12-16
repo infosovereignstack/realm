@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
-import { type NotificationState, Ship } from './ship';
+import { type NotificationState, type UpdateInfo, Ship } from './ship';
+import { type Theme, getTheme, setTheme } from './theme';
 import { type Contact, getOur } from './data';
 import { Avatar, Icon } from './components';
 
@@ -22,6 +23,7 @@ export function Settings({
 }) {
   const our = getOur();
   const [state, setState] = useState<NotificationState | null>(null);
+  const [theme, pickTheme] = useState<Theme>(getTheme());
 
   const refresh = () =>
     Ship.notificationState().then((s) => {
@@ -63,27 +65,58 @@ export function Settings({
         <div className="card">
           <div className="card-title">Notifications</div>
           <p className="card-text">
-            Realm listens to your ship itself; no other server is involved. Which messages notify you
-            follows your Tlon notification settings (direct messages and mentions by default).
+            Realm listens to your ship itself; no other server is involved.
+            Which messages notify you follows your Tlon notification settings
+            (direct messages and mentions by default).
           </p>
           <Step
             done={!!state?.allowed}
             label="Allow notifications"
-            action={() => Ship.allowNotifications().then((s) => (setState(s), onChanged(s)))}
+            action={() =>
+              Ship.allowNotifications().then((s) => (setState(s), onChanged(s)))
+            }
           />
           <Step
             done={!!state?.unrestricted}
             label="Let Realm run in the background"
-            action={() => Ship.allowBackground().then((s) => (setState(s), onChanged(s)))}
+            action={() =>
+              Ship.allowBackground().then((s) => (setState(s), onChanged(s)))
+            }
           />
           {oneplus && (
             <p className="card-text small">
-              On OnePlus phones also open Settings → Apps → Realm → Battery and choose
-              <b> Unrestricted</b> (or Battery optimization → Don’t optimize). In the recent-apps
-              screen, you can lock Realm so it isn’t cleared.
+              On OnePlus phones also open Settings → Apps → Realm → Battery and
+              choose
+              <b> Unrestricted</b> (or Battery optimization → Don’t optimize).
+              In the recent-apps screen, you can lock Realm so it isn’t cleared.
             </p>
           )}
         </div>
+
+        <div className="card">
+          <div className="card-title">Appearance</div>
+          <div className="segmented" role="radiogroup" aria-label="Appearance">
+            {(['system', 'light', 'dark'] as Theme[]).map((t) => (
+              <button
+                key={t}
+                role="radio"
+                aria-checked={theme === t}
+                className={theme === t ? 'on' : ''}
+                onClick={() => {
+                  setTheme(t);
+                  pickTheme(t);
+                }}
+              >
+                {t === 'system' ? 'System' : t === 'light' ? 'Light' : 'Dark'}
+              </button>
+            ))}
+          </div>
+          <p className="card-text small">
+            System follows your phone’s dark mode setting.
+          </p>
+        </div>
+
+        <Updates />
 
         <button
           className="btn danger wide"
@@ -100,7 +133,110 @@ export function Settings({
   );
 }
 
-function Step({ done, label, action }: { done: boolean; label: string; action: () => void }) {
+/** Realm's own updates, from its public releases on GitHub (Updater.java). */
+function Updates() {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const check = async () => {
+    setChecking(true);
+    setProblem(null);
+    try {
+      const i = await Ship.updateInfo({ check: true });
+      setInfo(i);
+      if (i.checkError)
+        setProblem('Couldn’t check for updates. Try again in a while.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    Ship.updateInfo({}).then((i) => {
+      setInfo(i);
+      if (!i.latest) check();
+    });
+    const h = Ship.addListener('update', (i) =>
+      setInfo((old) => ({ ...old, ...i }))
+    );
+    return () => {
+      h.then((x) => x.remove());
+    };
+  }, []);
+
+  const install = async () => {
+    setProblem(null);
+    try {
+      setInfo(await Ship.installUpdate());
+    } catch (e: any) {
+      setProblem(String(e?.message ?? e));
+    }
+  };
+
+  const busy = info?.state === 'downloading' || info?.state === 'installing';
+  return (
+    <div className="card">
+      <div className="card-title">Updates</div>
+      {info?.latest ? (
+        <>
+          <p className="card-text">
+            <b>Realm {info.latest}</b> is available. You have {info.current}.
+          </p>
+          <button className="btn wide" disabled={busy} onClick={install}>
+            {info.state === 'downloading'
+              ? `Downloading… ${info.percent}%`
+              : info.state === 'installing'
+              ? 'Installing…'
+              : `Update to ${info.latest}`}
+          </button>
+        </>
+      ) : (
+        <div className="step">
+          <span className="step-label">
+            {checking ? 'Checking…' : info ? 'Realm is up to date' : ''}
+          </span>
+          <button
+            className="btn small ghost"
+            disabled={checking}
+            onClick={check}
+          >
+            Check now
+          </button>
+        </div>
+      )}
+      {(problem || (info?.state === 'failed' && info.error)) && (
+        <p className="card-text small error">{problem || info?.error}</p>
+      )}
+      <label className="step toggle">
+        <span className="step-label">Install updates automatically</span>
+        <input
+          type="checkbox"
+          checked={info?.auto ?? true}
+          onChange={(e) => {
+            const on = e.target.checked;
+            Ship.setAutoUpdate({ on });
+            setInfo((i) => (i ? { ...i, auto: on } : i));
+          }}
+        />
+      </label>
+      <p className="card-text small">
+        Realm looks for a new version every few hours and installs it while
+        you’re not using it. Android asks you to confirm the first update.
+      </p>
+    </div>
+  );
+}
+
+function Step({
+  done,
+  label,
+  action,
+}: {
+  done: boolean;
+  label: string;
+  action: () => void;
+}) {
   return (
     <div className="step">
       <span className={`check ${done ? 'on' : ''}`}>{done ? '✓' : ''}</span>
@@ -115,4 +251,8 @@ function Step({ done, label, action }: { done: boolean; label: string; action: (
 }
 
 const statusText = (s: string) =>
-  s === 'connected' ? 'Connected' : s === 'connecting' ? 'Connecting…' : 'Not connected';
+  s === 'connected'
+    ? 'Connected'
+    : s === 'connecting'
+    ? 'Connecting…'
+    : 'Not connected';

@@ -97,12 +97,13 @@ public class ShipClient {
     /** Logs in with the access code; returns the ship's name. */
     public synchronized String login(String rawUrl, String code) throws Exception {
         String base = normalize(rawUrl);
+        code = cleanCode(code);
         String c = requestCookie(base, code);
         String name = c.substring("urbauth-".length(), c.indexOf('='));
         url = base;
         ship = name;
         cookie = c;
-        secrets.put("code", code.trim());
+        secrets.put("code", code);
         prefs.edit().putString("url", url).putString("ship", ship).putString("cookie", cookie).apply();
         return name;
     }
@@ -126,6 +127,12 @@ public class ShipClient {
         return u;
     }
 
+    /** "~sampel-ticlyt-…" and "sampel-ticlyt-…" are the same code. */
+    private static String cleanCode(String code) {
+        String c = code.trim();
+        return c.startsWith("~") ? c.substring(1) : c;
+    }
+
     private static String requestCookie(String base, String code) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(base + "/~/login").openConnection();
         c.setInstanceFollowRedirects(false);
@@ -134,12 +141,15 @@ public class ShipClient {
         c.setRequestMethod("POST");
         c.setDoOutput(true);
         c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
-        byte[] body = ("password=" + URLEncoder.encode(code.trim(), "UTF-8")).getBytes(StandardCharsets.UTF_8);
+        byte[] body = ("password=" + URLEncoder.encode(cleanCode(code), "UTF-8")).getBytes(StandardCharsets.UTF_8);
         try (OutputStream o = c.getOutputStream()) { o.write(body); }
         int st = c.getResponseCode();
         List<String> sets = c.getHeaderFields().get("Set-Cookie");
         if (sets == null) sets = c.getHeaderFields().get("set-cookie");
         c.disconnect();
+        // a wrong code still gets a guest cookie (with a 400): that's no login
+        if (st == 400 || st == 401 || st == 403) throw new Exception("code");
+        if (st >= 500) throw new Exception("unreachable");
         if (sets != null) {
             for (String s : sets) {
                 if (s.startsWith("urbauth-")) return s.split(";")[0];
