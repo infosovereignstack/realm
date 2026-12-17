@@ -1,5 +1,6 @@
 package io.github.infosovereignstack.realm;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
@@ -10,6 +11,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -18,6 +20,10 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * One of the ship's own web apps (from its %docket), shown over Realm's
@@ -34,6 +40,8 @@ class AppView {
         void onProgress(int percent);
         /** The app wants a file (an upload): pick one and call back. */
         void chooseFile(Intent picker, ValueCallback<Uri[]> callback);
+        /** Android's permissions (the microphone, the camera): true when all are granted. */
+        void requestAndroid(String[] permissions, Consumer<Boolean> done);
     }
 
     private final Activity activity;
@@ -181,6 +189,38 @@ class AppView {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             if (view == web) host.onProgress(newProgress);
+        }
+
+        /**
+         * The microphone or camera (getUserMedia): the ship's own apps get
+         * them, as on the desktop, once Android has let Realm have them.
+         */
+        @Override
+        public void onPermissionRequest(PermissionRequest req) {
+            if (!onShip(req.getOrigin())) {
+                req.deny();
+                return;
+            }
+            List<String> grant = new ArrayList<>();
+            List<String> android = new ArrayList<>();
+            for (String r : req.getResources()) {
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
+                    grant.add(r);
+                    android.add(Manifest.permission.RECORD_AUDIO);
+                } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {
+                    grant.add(r);
+                    android.add(Manifest.permission.CAMERA);
+                }
+            }
+            if (grant.isEmpty()) {
+                req.deny();
+                return;
+            }
+            String[] resources = grant.toArray(new String[0]);
+            host.requestAndroid(android.toArray(new String[0]), ok -> {
+                if (ok) req.grant(resources);
+                else req.deny();
+            });
         }
 
         @Override

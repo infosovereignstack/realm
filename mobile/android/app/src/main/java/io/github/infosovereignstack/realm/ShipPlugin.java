@@ -49,6 +49,8 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     private AppView appView;
     private ActivityResultLauncher<Intent> filePicker;
     private ValueCallback<Uri[]> fileCallback;
+    private ActivityResultLauncher<String[]> permissionAsk;
+    private java.util.function.Consumer<Boolean> permissionDone;
 
     @Override
     public void load() {
@@ -73,6 +75,12 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
                                 result.getResultCode(), result.getData()));
                     }
                 });
+        permissionAsk = getActivity().registerForActivityResult(
+                new ActivityResultContracts.RequestMultiplePermissions(), granted -> {
+                    java.util.function.Consumer<Boolean> done = permissionDone;
+                    permissionDone = null;
+                    if (done != null) done.accept(!granted.containsValue(false));
+                });
     }
 
     // ---------------------------------------------------------------
@@ -93,6 +101,22 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
                     if (fileCallback != null) fileCallback.onReceiveValue(null);
                     fileCallback = callback;
                     filePicker.launch(picker);
+                }
+
+                @Override
+                public void requestAndroid(String[] permissions, java.util.function.Consumer<Boolean> done) {
+                    boolean all = true;
+                    for (String p : permissions) {
+                        if (androidx.core.content.ContextCompat.checkSelfPermission(getContext(), p)
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED) all = false;
+                    }
+                    if (all) {
+                        done.accept(true);
+                        return;
+                    }
+                    if (permissionDone != null) permissionDone.accept(false);
+                    permissionDone = done;
+                    permissionAsk.launch(permissions);
                 }
             });
         }
