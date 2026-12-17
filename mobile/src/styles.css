@@ -1011,3 +1011,105 @@ textarea {
 .btn:disabled {
   opacity: 0.6;
 }
+
+/* ---------------- messages ⇄ apps (ModeSwitch.tsx) ---------------- */
+.mode-switch {
+  position: relative;
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--input);
+  flex: none;
+  touch-action: pan-y;
+}
+.mode-switch button {
+  position: relative;
+  z-index: 1;
+  width: 48px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  color: var(--text-2);
+  transition: color 0.2s ease;
+}
+.mode-switch.messages button:first-of-type,
+.mode-switch.apps button:last-of-type {
+  color: var(--text);
+}
+.mode-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 48px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--bubble);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  transition: transform 0.22s ease;
+}
+.mode-switch.apps .mode-thumb {
+  transform: translateX(48px);
+}
+:root.dark .mode-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+/* the Realm button's gray disc and cross */
+.realm-disc {
+  fill: rgba(127, 127, 127, 0.28);
+}
+.realm-cross {
+  fill: var(--text);
+  fill-opacity: 0.7;
+}
+.mode-switch.messages .realm-cross {
+  fill-opacity: 0.45;
+}
+
+/* ---------------- apps (Apps.tsx) ---------------- */
+.app-letter {
+  padding: 14px 10px 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.app-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.app-glyph img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.app-glyph.letter {
+  color: #fff;
+  font-weight: 500;
+}
+.app-bar {
+  position: relative;
+  gap: 8px;
+  padding-left: 6px;
+}
+.app-bar .bar-title {
+  font-size: 18px;
+}
+.app-progress {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+/* the app's WebView covers this (AppView.java) */
+.app-body {
+  flex: 1;
+}
+.app-foot {
+  height: var(--bottom);
+  flex: none;
+}

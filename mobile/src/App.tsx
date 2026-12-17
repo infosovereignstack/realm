@@ -21,6 +21,9 @@ import { Inbox } from './Inbox';
 import { Chat } from './Chat';
 import { Settings } from './Settings';
 import { Call } from './Call';
+import { AppScreen, Apps, TopBar } from './Apps';
+import { type ShipApp, loadApps } from './shipApps';
+import type { Mode } from './ModeSwitch';
 import {
   type CallState,
   adoptCall,
@@ -29,7 +32,9 @@ import {
   startCall,
 } from './calls';
 
-type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings';
+type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings' | 'app';
+
+const MODE_KEY = 'realm-mode';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
@@ -54,6 +59,13 @@ export default function App() {
   callRef.current = call;
   const pendingCall = useRef<{ id: string; answer: boolean } | null>(null);
   const [update, setUpdate] = useState<string | null>(null);
+  /** the top bar's slider: messages or the ship's apps, as last left */
+  const [mode, setMode] = useState<Mode>(() =>
+    localStorage.getItem(MODE_KEY) === 'apps' ? 'apps' : 'messages'
+  );
+  const [apps, setApps] = useState<ShipApp[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [app, setApp] = useState<ShipApp | null>(null);
 
   const previewsRef = useRef(previews);
   previewsRef.current = previews;
@@ -134,6 +146,7 @@ export default function App() {
         .then(setNotif)
         .catch(() => undefined);
       loadContacts().then(setContacts);
+      if (localStorage.getItem(MODE_KEY) === 'apps') refreshApps();
       initCalls().then((ok) => {
         setCanCall(ok);
         const p = pendingCall.current;
@@ -146,6 +159,9 @@ export default function App() {
   );
 
   const openConvo = useCallback(async (c: Convo) => {
+    // a chat belongs to Messages: back from it goes there
+    setMode('messages');
+    localStorage.setItem(MODE_KEY, 'messages');
     // back from a channel goes to its group's channel list
     setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
@@ -163,6 +179,32 @@ export default function App() {
     setConvos((list) =>
       list.map((x) => (x.path === c.path ? { ...x, unread: 0 } : x))
     );
+  }, []);
+
+  const refreshApps = useCallback(async () => {
+    setLoadingApps(true);
+    try {
+      const s = await Ship.session();
+      setApps(await loadApps(s.url ?? ''));
+    } finally {
+      setLoadingApps(false);
+    }
+  }, []);
+
+  const changeMode = useCallback((m: Mode) => {
+    setMode(m);
+    localStorage.setItem(MODE_KEY, m);
+    if (m === 'apps') refreshApps();
+  }, []);
+
+  const openApp = useCallback((a: ShipApp) => {
+    setApp(a);
+    setScreen('app');
+  }, []);
+
+  const closeApp = useCallback(() => {
+    setApp(null);
+    setScreen('inbox');
   }, []);
 
   const closeConvo = useCallback(() => {
@@ -207,6 +249,13 @@ export default function App() {
       if (callRef.current && callRef.current.phase !== 'ended')
         CapApp.minimizeApp();
       else if (screenRef.current === 'chat') closeConvo();
+      else if (screenRef.current === 'app')
+        // back within the app first, then out to the list
+        Ship.appBack()
+          .then((r) => {
+            if (!r.went) closeApp();
+          })
+          .catch(closeApp);
       else if (screenRef.current === 'inbox' && groupRef.current)
         setGroup(null);
       else if (screenRef.current === 'settings') setScreen('inbox');
@@ -341,6 +390,8 @@ export default function App() {
           onChanged={setNotif}
           onLoggedOut={() => {
             setGroup(null);
+            setApp(null);
+            setApps([]);
             setConvos([]);
             setPreviews({});
             setScreen('login');
@@ -350,6 +401,27 @@ export default function App() {
       </>
     );
   }
+  if (screen === 'app' && app) {
+    return (
+      <>
+        <AppScreen
+          app={app}
+          onBack={closeApp}
+          hidden={!!call && call.phase !== 'ended'}
+        />
+        {overlay}
+      </>
+    );
+  }
+  const top = (
+    <TopBar
+      mode={mode}
+      onMode={changeMode}
+      contacts={contacts}
+      status={status}
+      onSettings={() => setScreen('settings')}
+    />
+  );
   if (screen === 'chat' && open) {
     return (
       <>
@@ -375,13 +447,20 @@ export default function App() {
       </>
     );
   }
+  if (mode === 'apps') {
+    return (
+      <>
+        <Apps apps={apps} loading={loadingApps} onOpen={openApp} top={top} />
+        {overlay}
+      </>
+    );
+  }
   return (
     <>
       <Inbox
         convos={convos}
         contacts={contacts}
         previews={previews}
-        status={status}
         loading={loadingInbox}
         needsSetup={needsSetup}
         update={update}
@@ -390,6 +469,7 @@ export default function App() {
         onOpenGroup={openGroup}
         onCloseGroup={() => setGroup(null)}
         onSettings={() => setScreen('settings')}
+        top={top}
       />
       {overlay}
     </>

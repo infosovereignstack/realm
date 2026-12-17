@@ -159,6 +159,27 @@ public class ShipClient {
         throw new Exception("unreachable");
     }
 
+    /** The login cookie ("urbauth-~ship=…"), for a WebView showing one of the ship's apps. */
+    public synchronized String webCookie() throws Exception {
+        if (cookie == null) {
+            relogin();
+            return cookie;
+        }
+        // A cookie the ship has forgotten gets 401 everywhere, even on an
+        // app's page; /~/name is the cheapest place to find out.
+        HttpURLConnection c = open("GET", "/~/name");
+        int st = c.getResponseCode();
+        c.disconnect();
+        if (st == 401 || st == 403) relogin();
+        return cookie;
+    }
+
+    /** A new login cookie: an app's page went to the ship's login page. */
+    public synchronized String freshCookie() throws Exception {
+        relogin();
+        return cookie;
+    }
+
     /** A new cookie with the stored code, when the old one ran out. */
     private synchronized void relogin() throws Exception {
         String code = secrets.get("code");
@@ -193,7 +214,7 @@ public class ShipClient {
         for (int attempt = 0; attempt < 2; attempt++) {
             HttpURLConnection c = open("GET", "/~/scry/" + app + path + ".json");
             int st = c.getResponseCode();
-            if (st == 403 && attempt == 0) {
+            if ((st == 401 || st == 403) && attempt == 0) {
                 c.disconnect();
                 relogin();
                 continue;
@@ -220,7 +241,7 @@ public class ShipClient {
             }
             int st = c.getResponseCode();
             c.disconnect();
-            if (st == 403 && attempt == 0) {
+            if ((st == 401 || st == 403) && attempt == 0) {
                 relogin();
                 continue;
             }

@@ -19,6 +19,11 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -40,6 +45,10 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     private String launchCall;
     private boolean launchAnswer;
     private boolean launchUpdate;
+    /** A ship app open over the page (AppView), and its file picker for uploads. */
+    private AppView appView;
+    private ActivityResultLauncher<Intent> filePicker;
+    private ValueCallback<Uri[]> fileCallback;
 
     @Override
     public void load() {
@@ -54,6 +63,96 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         launchAnswer = start.getBooleanExtra("answer", false);
         launchUpdate = start.getBooleanExtra("update", false);
         if (client.isLoggedIn()) ShipService.start(getContext());
+        // registered now, while the activity is being made, as Android requires
+        filePicker = getActivity().registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(), result -> {
+                    ValueCallback<Uri[]> cb = fileCallback;
+                    fileCallback = null;
+                    if (cb != null) {
+                        cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(
+                                result.getResultCode(), result.getData()));
+                    }
+                });
+    }
+
+    // ---------------------------------------------------------------
+    // the ship's apps (AppView)
+
+    private AppView appView() {
+        if (appView == null) {
+            appView = new AppView(getActivity(), client, new AppView.Host() {
+                @Override
+                public void onProgress(int percent) {
+                    JSObject o = new JSObject();
+                    o.put("percent", percent);
+                    notifyListeners("appProgress", o);
+                }
+
+                @Override
+                public void chooseFile(Intent picker, ValueCallback<Uri[]> callback) {
+                    if (fileCallback != null) fileCallback.onReceiveValue(null);
+                    fileCallback = callback;
+                    filePicker.launch(picker);
+                }
+            });
+        }
+        return appView;
+    }
+
+    /** Opens one of the ship's apps ({path}) below Realm's header ({top}, {bottom} in CSS px). */
+    @PluginMethod
+    public void openApp(PluginCall call) {
+        String path = call.getString("path", "/");
+        float top = call.getFloat("top", 0f);
+        float bottom = call.getFloat("bottom", 0f);
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
+        io.execute(() -> {
+            try {
+                String cookie = client.webCookie();
+                getActivity().runOnUiThread(() -> {
+                    appView().open(path, cookie, top, bottom, dark);
+                    call.resolve();
+                });
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void closeApp(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (appView != null) appView.close();
+            call.resolve();
+        });
+    }
+
+    /** Back within the open app: {went: false} when it had nowhere to go. */
+    @PluginMethod
+    public void appBack(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            JSObject o = new JSObject();
+            o.put("went", appView != null && appView.back());
+            call.resolve(o);
+        });
+    }
+
+    @PluginMethod
+    public void reloadApp(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (appView != null) appView.reload();
+            call.resolve();
+        });
+    }
+
+    /** Hides the open app while Realm's own page is in front (a call). */
+    @PluginMethod
+    public void showApp(PluginCall call) {
+        boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", true));
+        getActivity().runOnUiThread(() -> {
+            if (appView != null) appView.setVisible(visible);
+            call.resolve();
+        });
     }
 
     @Override
@@ -274,6 +373,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
 
     @Override
     protected void handleOnDestroy() {
+        if (appView != null) appView.close();
         if (live == this) live = null;
         client.removeListener(this);
         io.shutdown();

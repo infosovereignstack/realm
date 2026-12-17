@@ -1,0 +1,201 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+import type { Contact } from './data';
+import { getOur } from './data';
+import { Avatar, Icon } from './components';
+import { type Mode, ModeSwitch } from './ModeSwitch';
+import type { ShipApp } from './shipApps';
+import { Ship } from './ship';
+
+/** The top bar of Messages and Apps: you, the slider, the connection, settings. */
+export function TopBar({
+  mode,
+  onMode,
+  contacts,
+  status,
+  onSettings,
+}: {
+  mode: Mode;
+  onMode: (m: Mode) => void;
+  contacts: Record<string, Contact>;
+  status: string;
+  onSettings: () => void;
+}) {
+  const our = getOur();
+  return (
+    <header className="bar">
+      <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
+      <div className="bar-title">
+        <ModeSwitch mode={mode} onChange={onMode} />
+        <span className={`dot ${status}`} title={status} />
+      </div>
+      <button className="icon-btn" aria-label="Settings" onClick={onSettings}>
+        <Icon name="gear" size={22} />
+      </button>
+    </header>
+  );
+}
+
+/** An app's tile: its picture, else its color with its first letter. */
+export function AppGlyph({ app, size = 40 }: { app: ShipApp; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const style = {
+    width: size,
+    height: size,
+    borderRadius: size / 4,
+    background: app.color,
+    flex: 'none' as const,
+  };
+  if (app.image && !broken) {
+    return (
+      <span className="app-glyph" style={style}>
+        <img src={app.image} alt="" onError={() => setBroken(true)} />
+      </span>
+    );
+  }
+  return (
+    <span className="app-glyph letter" style={{ ...style, fontSize: size * 0.45 }}>
+      {app.title.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+/**
+ * The ship's apps, A to Z under letter headings, as the desktop's start
+ * menu lists them.
+ */
+export function Apps({
+  apps,
+  loading,
+  onOpen,
+  top,
+}: {
+  apps: ShipApp[];
+  loading: boolean;
+  onOpen: (app: ShipApp) => void;
+  top: React.ReactNode;
+}) {
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const shown = apps.filter((a) => a.title.toLowerCase().includes(q));
+
+  // # for anything not A to Z, as the desktop does
+  const sections = useMemo(() => {
+    const out: { letter: string; apps: ShipApp[] }[] = [];
+    for (const app of shown) {
+      const first = app.title.charAt(0).toUpperCase();
+      const letter = /[A-Z]/.test(first) ? first : '#';
+      const last = out[out.length - 1];
+      if (last?.letter === letter) last.apps.push(app);
+      else out.push({ letter, apps: [app] });
+    }
+    return out;
+  }, [shown]);
+
+  return (
+    <div className="screen window">
+      {top}
+      <div className="search">
+        <Icon name="search" size={18} />
+        <input
+          placeholder="Search apps"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && shown[0]) onOpen(shown[0]);
+          }}
+        />
+      </div>
+      <div className="list">
+        {loading && !apps.length && (
+          <div className="empty">
+            <span className="spinner dark" />
+          </div>
+        )}
+        {!loading && !shown.length && (
+          <div className="empty">
+            {query ? 'No apps match' : 'No apps installed on your ship'}
+          </div>
+        )}
+        {sections.map(({ letter, apps }) => (
+          <div key={letter}>
+            <div className="app-letter">{letter}</div>
+            {apps.map((app) => (
+              <button key={app.desk} className="row" onClick={() => onOpen(app)}>
+                <AppGlyph app={app} />
+                <span className="row-title">{app.title}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An app open below Realm's header. The app itself is a WebView of its own
+ * over this page (AppView.java): the ship's login cookie wouldn't reach a
+ * frame inside it.
+ */
+export function AppScreen({
+  app,
+  onBack,
+  hidden,
+}: {
+  app: ShipApp;
+  onBack: () => void;
+  /** Realm's page is in front (a call): the app steps aside */
+  hidden: boolean;
+}) {
+  const bar = useRef<HTMLElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  const [progress, setProgress] = useState(0);
+
+  useLayoutEffect(() => {
+    const top = bar.current?.getBoundingClientRect().bottom ?? 0;
+    const bottom = foot.current?.getBoundingClientRect().height ?? 0;
+    const dark = document.documentElement.classList.contains('dark');
+    Ship.openApp({ path: app.path, top, bottom, dark }).catch(() => undefined);
+    return () => {
+      Ship.closeApp().catch(() => undefined);
+    };
+  }, [app.path]);
+
+  useEffect(() => {
+    Ship.showApp({ visible: !hidden }).catch(() => undefined);
+  }, [hidden]);
+
+  useEffect(() => {
+    const h = Ship.addListener('appProgress', (e) => setProgress(e.percent));
+    return () => {
+      h.then((x) => x.remove());
+    };
+  }, []);
+
+  return (
+    <div className="screen window">
+      <header className="bar app-bar" ref={bar}>
+        <button className="icon-btn" aria-label="Back" onClick={onBack}>
+          <Icon name="back" size={24} />
+        </button>
+        <AppGlyph app={app} size={28} />
+        <div className="bar-title">
+          <span className="ellipsis">{app.title}</span>
+        </div>
+        <button
+          className="icon-btn"
+          aria-label="Reload"
+          onClick={() => Ship.reloadApp()}
+        >
+          <Icon name="flip" size={20} />
+        </button>
+        {progress < 100 && (
+          <span className="app-progress" style={{ width: `${progress}%` }} />
+        )}
+      </header>
+      <div className="app-body" />
+      <div className="app-foot" ref={foot} />
+    </div>
+  );
+}

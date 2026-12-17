@@ -85,6 +85,21 @@ interface ShipPlugin {
     event: 'openUpdate',
     fn: () => void
   ): Promise<PluginListenerHandle>;
+  // the ship's own apps, shown over the page below its header (AppView.java)
+  openApp(o: {
+    path: string;
+    top: number;
+    bottom: number;
+    dark: boolean;
+  }): Promise<void>;
+  closeApp(): Promise<void>;
+  appBack(): Promise<{ went: boolean }>;
+  reloadApp(): Promise<void>;
+  showApp(o: { visible: boolean }): Promise<void>;
+  addListener(
+    event: 'appProgress',
+    fn: (e: { percent: number }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 export type UpdateInfo = {

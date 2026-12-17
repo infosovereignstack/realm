@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 
 import type { Contact, Convo, GroupEntry } from './data';
 import { getOur, inboxEntries } from './data';
@@ -12,7 +12,6 @@ export function Inbox({
   convos,
   contacts,
   previews,
-  status,
   loading,
   needsSetup,
   update,
@@ -21,11 +20,11 @@ export function Inbox({
   onOpenGroup,
   onCloseGroup,
   onSettings,
+  top,
 }: {
   convos: Convo[];
   contacts: Record<string, Contact>;
   previews: Record<string, string>;
-  status: string;
   loading: boolean;
   needsSetup: boolean;
   /** a newer Realm, if there is one */
@@ -36,9 +35,10 @@ export function Inbox({
   onOpenGroup: (flag: string) => void;
   onCloseGroup: () => void;
   onSettings: () => void;
+  /** the top bar (Apps.tsx's TopBar), when no group is open */
+  top: ReactNode;
 }) {
   const [query, setQuery] = useState('');
-  const our = getOur();
   const entries = useMemo(() => inboxEntries(convos), [convos]);
   const openGroup = group
     ? entries.find((e) => e.kind === 'group' && e.group.flag === group)
@@ -67,42 +67,27 @@ export function Inbox({
 
   return (
     <div className="screen window">
-      <header className="bar">
-        {groupEntry ? (
-          <>
-            <button
-              className="icon-btn"
-              aria-label="Back"
-              onClick={onCloseGroup}
-            >
-              <Icon name="back" size={24} />
-            </button>
-            <GroupAvatar g={groupEntry} size={32} />
-            <div className="bar-title col">
-              <span className="ellipsis">{groupEntry.title}</span>
-              <span className="bar-sub ellipsis">
-                {groupEntry.channels.length} channel
-                {groupEntry.channels.length === 1 ? '' : 's'}
-              </span>
-            </div>
-          </>
-        ) : (
-          <>
-            <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
-            <div className="bar-title">
-              Messages
-              <span className={`dot ${status}`} title={status} />
-            </div>
-            <button
-              className="icon-btn"
-              aria-label="Settings"
-              onClick={onSettings}
-            >
-              <Icon name="gear" size={22} />
-            </button>
-          </>
-        )}
-      </header>
+      {groupEntry ? (
+        <header className="bar">
+          <button
+            className="icon-btn"
+            aria-label="Back"
+            onClick={onCloseGroup}
+          >
+            <Icon name="back" size={24} />
+          </button>
+          <GroupAvatar g={groupEntry} size={32} />
+          <div className="bar-title col">
+            <span className="ellipsis">{groupEntry.title}</span>
+            <span className="bar-sub ellipsis">
+              {groupEntry.channels.length} channel
+              {groupEntry.channels.length === 1 ? '' : 's'}
+            </span>
+          </div>
+        </header>
+      ) : (
+        top
+      )}
 
       {update && !groupEntry && (
         <button className="setup-banner" onClick={onSettings}>
