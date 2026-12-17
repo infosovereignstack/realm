@@ -34,8 +34,6 @@ import {
 
 type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings' | 'app';
 
-const MODE_KEY = 'realm-mode';
-
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
   const [saved, setSaved] = useState<{
@@ -59,10 +57,8 @@ export default function App() {
   callRef.current = call;
   const pendingCall = useRef<{ id: string; answer: boolean } | null>(null);
   const [update, setUpdate] = useState<string | null>(null);
-  /** the top bar's slider: messages or the ship's apps, as last left */
-  const [mode, setMode] = useState<Mode>(() =>
-    localStorage.getItem(MODE_KEY) === 'apps' ? 'apps' : 'messages'
-  );
+  /** the top bar's slider: messages or the ship's apps. Realm opens on messages. */
+  const [mode, setMode] = useState<Mode>('messages');
   const [apps, setApps] = useState<ShipApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [app, setApp] = useState<ShipApp | null>(null);
@@ -146,7 +142,6 @@ export default function App() {
         .then(setNotif)
         .catch(() => undefined);
       loadContacts().then(setContacts);
-      if (localStorage.getItem(MODE_KEY) === 'apps') refreshApps();
       initCalls().then((ok) => {
         setCanCall(ok);
         const p = pendingCall.current;
@@ -161,7 +156,6 @@ export default function App() {
   const openConvo = useCallback(async (c: Convo) => {
     // a chat belongs to Messages: back from it goes there
     setMode('messages');
-    localStorage.setItem(MODE_KEY, 'messages');
     // back from a channel goes to its group's channel list
     setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
@@ -193,7 +187,6 @@ export default function App() {
 
   const changeMode = useCallback((m: Mode) => {
     setMode(m);
-    localStorage.setItem(MODE_KEY, m);
     if (m === 'apps') refreshApps();
   }, []);
 
