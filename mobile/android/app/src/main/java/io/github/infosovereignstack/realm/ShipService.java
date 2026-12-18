@@ -1,15 +1,21 @@
 package io.github.infosovereignstack.realm;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
@@ -38,7 +44,10 @@ public class ShipService extends Service implements ShipClient.Listener {
     private static final String TAG = "RealmService";
     static final String CH_CONNECTION = "connection";
     static final String CH_MESSAGES = "messages";
+    static final String CH_REACH = "reach";
+    static final String CH_REACH_ALARM = "reach-alarm";
     private static final int ONGOING_ID = 1;
+    private static final int REACH_ID = 7;
 
     /** The chat the app shows right now, if it is on screen (no notifications for it). */
     static volatile String openChat = null;
@@ -53,6 +62,9 @@ public class ShipService extends Service implements ShipClient.Listener {
     private ConnectivityManager.NetworkCallback netCallback;
     private long backoffMs = 2000;
     private long nextTry = 0;
+    /** Since when the ship hasn't been reachable (0 while connected), and whether we said so. */
+    private volatile long downSince = 0;
+    private volatile boolean reachNotified = false;
 
     // names for notifications: ship -> nickname, nest -> channel title
     private final Map<String, String> nicknames = new ConcurrentHashMap<>();
@@ -80,6 +92,20 @@ public class ShipService extends Service implements ShipClient.Listener {
         NotificationChannel msgs = new NotificationChannel(CH_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH);
         msgs.setDescription("Direct messages and mentions, as you set them in Tlon");
         nm.createNotificationChannel(msgs);
+        NotificationChannel reach = new NotificationChannel(CH_REACH, "Unable to reach ship", NotificationManager.IMPORTANCE_HIGH);
+        reach.setDescription("When Realm has been out of touch with your ship for the time you chose");
+        nm.createNotificationChannel(reach);
+        NotificationChannel alarm = new NotificationChannel(CH_REACH_ALARM, "Unable to reach ship (alarm)", NotificationManager.IMPORTANCE_HIGH);
+        alarm.setDescription("The same, with an alarm that rings until you open it or Realm reconnects");
+        alarm.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
+        alarm.enableVibration(true);
+        alarm.setVibrationPattern(new long[]{0, 1000, 800, 1000, 800});
+        alarm.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(alarm);
         Calls.makeChannel(ctx);
         Updater.makeChannel(ctx);
     }
@@ -95,7 +121,7 @@ public class ShipService extends Service implements ShipClient.Listener {
         inCallWith = peer;
         if (peer != null && id != null) {
             if (out) CallService.placeOut(ctx, id, peer, nameOf(peer));
-            if (!out || active) CallService.activate(id);
+            if (!out || active) CallService.activate(id, active);
         } else if (peer == null) {
             CallService.endAll(CallService.causeOf(why));
         }
@@ -147,6 +173,10 @@ public class ShipService extends Service implements ShipClient.Listener {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (downSince == 0 && !"connected".equals(client.getStatus())) {
+            downSince = System.currentTimeMillis();
+            scheduleReach();
+        }
         if (netCallback == null) {
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
             netCallback = new ConnectivityManager.NetworkCallback() {
@@ -176,6 +206,7 @@ public class ShipService extends Service implements ShipClient.Listener {
                 return;
             }
             client.subscribe("activity", "/v4/notifications");
+            checkReach();
             if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) {
                 refreshNames();
                 checkTrunk();
@@ -213,6 +244,7 @@ public class ShipService extends Service implements ShipClient.Listener {
     @Override
     public void onDestroy() {
         if (instance == this) instance = null;
+        cancelReachAlarm(this);
         client.removeListener(this);
         if (netCallback != null) {
             try {
@@ -255,8 +287,17 @@ public class ShipService extends Service implements ShipClient.Listener {
     @Override
     public void onStatus(String status) {
         if ("logged-out".equals(status)) {
+            downSince = 0;
+            clearReach();
             stopSelf();
             return;
+        }
+        if ("connected".equals(status)) {
+            downSince = 0;
+            clearReach();
+        } else if (downSince == 0) {
+            downSince = System.currentTimeMillis();
+            scheduleReach();
         }
         try {
             NotificationManagerCompat.from(this).notify(ONGOING_ID, ongoing(status));
@@ -327,12 +368,8 @@ public class ShipService extends Service implements ShipClient.Listener {
         } else if (kind.equals("post") || kind.equals("reply")) {
             String nest = e.optString("channel");
             String group = e.optString("group");
-            if (!nest.startsWith("chat/")) {
-                // a notebook or gallery post: open the group's chat list
-                chat = null;
-            } else {
-                chat = "/spaces/" + group + "/chats/" + nest;
-            }
+            // a chat, gallery or notebook: Realm opens each of them
+            chat = "/spaces/" + group + "/chats/" + nest;
             String ch = channelTitles.get(nest);
             String gr = groupTitles.get(group);
             title = ch != null ? (gr != null ? ch + " · " + gr : ch) : (gr != null ? gr : group);
@@ -368,6 +405,145 @@ public class ShipService extends Service implements ShipClient.Listener {
             NotificationManagerCompat.from(this).notify(chat, id, b.build());
         } catch (SecurityException e) {
             Log.w(TAG, "notifications not allowed", e);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // "Unable to reach ship": a notification (or an alarm) once the ship
+    // has been out of reach for as long as the user chose
+
+    static SharedPreferences reachPrefs(Context ctx) {
+        return ctx.getSharedPreferences("realm-reach", Context.MODE_PRIVATE);
+    }
+
+    static boolean reachOn(Context ctx) { return reachPrefs(ctx).getBoolean("on", true); }
+    static int reachMinutes(Context ctx) { return Math.max(1, reachPrefs(ctx).getInt("minutes", 30)); }
+    static boolean reachAlarm(Context ctx) { return reachPrefs(ctx).getBoolean("alarm", false); }
+
+    static void setReach(Context ctx, boolean on, int minutes, boolean alarm) {
+        reachPrefs(ctx).edit().putBoolean("on", on).putInt("minutes", Math.max(1, minutes)).putBoolean("alarm", alarm).apply();
+        ShipService s = instance;
+        if (s == null) return;
+        // a change counts from now on: what was shown goes, and the wait starts over
+        if (s.reachNotified) {
+            NotificationManagerCompat.from(s).cancel(REACH_ID);
+            s.reachNotified = false;
+        }
+        s.scheduleReach();
+        s.exec.execute(s::checkReach);
+    }
+
+    /** The alarm went off (or the tick came round): time to say so? */
+    private void checkReach() {
+        long since = downSince;
+        if (since == 0 || reachNotified || !reachOn(this) || !client.isLoggedIn()) return;
+        long wait = reachMinutes(this) * 60_000L;
+        if (System.currentTimeMillis() - since < wait) return;
+        reachNotified = true;
+        notifyReach(since);
+    }
+
+    private void notifyReach(long since) {
+        boolean alarm = reachAlarm(this);
+        String ship = client.getShip() == null ? "your ship" : client.getShip();
+        long mins = Math.max(1, (System.currentTimeMillis() - since) / 60_000L);
+        String time = mins < 60 ? mins + (mins == 1 ? " minute" : " minutes")
+                : (mins / 60) + (mins / 60 == 1 ? " hour" : " hours") + (mins % 60 == 0 ? "" : " " + (mins % 60) + " min");
+        String text = "Realm hasn’t been able to reach " + ship + " for " + time + "."
+                + (phoneOnline() ? "" : " Your phone is offline.");
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, alarm ? CH_REACH_ALARM : CH_REACH)
+                .setSmallIcon(R.drawable.ic_stat_realm)
+                .setContentTitle("Unable to reach " + ship)
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(alarm ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setColor(0xFFE5484D)
+                .setContentIntent(openIntent(null));
+        if (alarm) {
+            Intent stop = new Intent(this, ReachAlarm.class).setAction(ReachAlarm.STOP);
+            PendingIntent stopPi = PendingIntent.getBroadcast(this, REACH_ID, stop,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(0, "Stop alarm", stopPi);
+        }
+        Notification n = b.build();
+        if (alarm) n.flags |= Notification.FLAG_INSISTENT; // ring until it's seen
+        try {
+            NotificationManagerCompat.from(this).notify(REACH_ID, n);
+        } catch (SecurityException e) {
+            Log.w(TAG, "notifications not allowed", e);
+        }
+    }
+
+    /** Back in touch: no more alarm or notification. */
+    private void clearReach() {
+        cancelReachAlarm(this);
+        if (reachNotified) {
+            reachNotified = false;
+            NotificationManagerCompat.from(this).cancel(REACH_ID);
+        }
+    }
+
+    private boolean phoneOnline() {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            Network n = cm.getActiveNetwork();
+            NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /** Wakes the phone when the wait is up, even asleep (the tick alone can be held off). */
+    private void scheduleReach() {
+        long since = downSince;
+        if (since == 0 || reachNotified || !reachOn(this)) {
+            cancelReachAlarm(this);
+            return;
+        }
+        long at = since + reachMinutes(this) * 60_000L;
+        AlarmManager am = getSystemService(AlarmManager.class);
+        PendingIntent pi = reachPending(this);
+        try {
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms())
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+            else
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+        } catch (Exception e) {
+            Log.w(TAG, "reach alarm", e);
+        }
+    }
+
+    private static PendingIntent reachPending(Context ctx) {
+        Intent i = new Intent(ctx, ReachAlarm.class).setAction(ReachAlarm.CHECK);
+        return PendingIntent.getBroadcast(ctx, REACH_ID + 1, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void cancelReachAlarm(Context ctx) {
+        try {
+            ctx.getSystemService(AlarmManager.class).cancel(reachPending(ctx));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The wait is up ([CHECK]), or "Stop alarm" on the notification ([STOP]). */
+    public static class ReachAlarm extends BroadcastReceiver {
+        static final String CHECK = "io.github.infosovereignstack.realm.REACH_CHECK";
+        static final String STOP = "io.github.infosovereignstack.realm.REACH_STOP";
+
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            if (STOP.equals(intent.getAction())) {
+                NotificationManagerCompat.from(ctx).cancel(REACH_ID);
+                return;
+            }
+            ShipService s = instance;
+            if (s != null) s.exec.execute(s::checkReach);
+            else if (ShipClient.get(ctx).isLoggedIn()) start(ctx);
         }
     }
 

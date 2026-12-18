@@ -6,6 +6,9 @@ import {
   type Convo,
   type Msg,
   acceptDm,
+  canEdit,
+  deleteMsg,
+  editMsg,
   getOur,
   react,
   send,
@@ -42,8 +45,10 @@ export function Chat({
   msgs,
   contacts,
   loading,
+  unread,
   onBack,
   onSent,
+  onChange,
   onAccepted,
   onCall,
 }: {
@@ -51,8 +56,12 @@ export function Chat({
   msgs: Msg[];
   contacts: Record<string, Contact>;
   loading: boolean;
+  /** what was unread when the chat opened: the line goes above it */
+  unread: { count: number; from: string | null } | null;
   onBack: () => void;
   onSent: (m: Msg) => void;
+  /** changes the messages shown (a failed send, an edit, a delete) */
+  onChange: (fn: (list: Msg[]) => Msg[]) => void;
   onAccepted: () => void;
   /** call this DM's pal over %trunk; absent where calls can't be made */
   onCall?: () => void;
@@ -61,6 +70,12 @@ export function Chat({
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<Msg | null>(null);
   const [menu, setMenu] = useState<Msg | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Msg | null>(null);
+  const [editing, setEditing] = useState<Msg | null>(null);
+  /** what each message we're sending was made of, to send it again */
+  const outbox = useRef(
+    new Map<string, { body: string; quoting: Msg | null; attachments: Attachment[] }>()
+  );
   const [viewer, setViewer] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [files, setFiles] = useState<Pending[]>([]);
@@ -68,14 +83,49 @@ export function Chat({
   const uploading = files.some((f) => !f.url && !f.error);
   const ready = files.filter((f) => f.url);
   const listRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
   const group = convo.whom.kind !== 'dm';
 
+  // the unread line: decided once, when the messages first arrive, and kept
+  const divider = useRef<string | null | undefined>(undefined);
+  if (divider.current === undefined && !loading && msgs.length)
+    divider.current = firstUnread(msgs, unread, our);
+  const placed = useRef(false);
+
+  const toBottom = () => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (!placed.current && divider.current !== undefined) {
+      placed.current = true;
+      // with unread messages: open at the first one, a little of what came before above it
+      const line = el.querySelector<HTMLElement>('.unread-line');
+      if (line) {
+        el.scrollTop = Math.max(0, line.offsetTop - 72);
+        atBottom.current =
+          el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        return;
+      }
+    }
+    if (atBottom.current) toBottom();
   }, [msgs.length, loading]);
+
+  // pictures and previews load after the messages, growing the log: stay at the bottom
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (atBottom.current) toBottom();
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, []);
 
   // keep the newest message in view when the keyboard opens
   useEffect(() => {
@@ -137,7 +187,92 @@ export function Chat({
       return fs.filter((x) => x.key !== key);
     });
 
+  const deliver = async (
+    tempId: string,
+    body: string,
+    quoting: Msg | null,
+    attachments: Attachment[]
+  ) => {
+    try {
+      await send(convo, body, quoting ?? undefined, attachments);
+      outbox.current.delete(tempId);
+      if (convo.invited) onAccepted();
+    } catch (e: any) {
+      const why =
+        e?.code === 'timeout'
+          ? 'Your ship didn’t confirm this message. It may still arrive.'
+          : 'Not sent.';
+      onChange((list) =>
+        list.map((m) =>
+          m.id === tempId ? { ...m, pending: false, failed: why } : m
+        )
+      );
+    }
+  };
+
+  const retry = (m: Msg) => {
+    const o = outbox.current.get(m.id);
+    if (!o) return;
+    onChange((list) =>
+      list.map((x) =>
+        x.id === m.id ? { ...x, pending: true, failed: undefined } : x
+      )
+    );
+    deliver(m.id, o.body, o.quoting, o.attachments);
+  };
+
+  const saveEdit = async () => {
+    const m = editing;
+    const body = text.trim();
+    if (!m || !body) return;
+    setEditing(null);
+    setText('');
+    if (inputRef.current) inputRef.current.style.height = 'auto';
+    const before = m.fragments;
+    onChange((list) =>
+      list.map((x) =>
+        x.id === m.id ? { ...x, fragments: [{ plain: body }], edited: true } : x
+      )
+    );
+    try {
+      const fragments = await editMsg(convo, m, body);
+      onChange((list) =>
+        list.map((x) => (x.id === m.id ? { ...x, fragments } : x))
+      );
+    } catch {
+      onChange((list) =>
+        list.map((x) => (x.id === m.id ? { ...x, fragments: before } : x))
+      );
+      setError('Your ship didn’t take the edit.');
+    }
+  };
+
+  const remove = async (m: Msg) => {
+    setConfirmDelete(null);
+    setMenu(null);
+    if (m.failed || m.pending) {
+      // never reached the ship: just forget it
+      outbox.current.delete(m.id);
+      onChange((list) => list.filter((x) => x.id !== m.id));
+      return;
+    }
+    const index = msgs.findIndex((x) => x.id === m.id);
+    onChange((list) => list.filter((x) => x.id !== m.id));
+    try {
+      await deleteMsg(convo, m);
+    } catch {
+      // put it back where it was
+      onChange((list) =>
+        list.some((x) => x.id === m.id)
+          ? list
+          : [...list.slice(0, index), m, ...list.slice(index)]
+      );
+      setError('Your ship didn’t delete that message.');
+    }
+  };
+
   const submit = async () => {
+    if (editing) return saveEdit();
     const body = text.trim();
     if ((!body && !ready.length) || uploading) return;
     const attachments: Attachment[] = ready.map((f) => ({
@@ -154,7 +289,7 @@ export function Chat({
     setError('');
     atBottom.current = true;
     const temp: Msg = {
-      id: `pending-${Date.now()}`,
+      id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       author: our,
       sent: Date.now(),
       fragments: [
@@ -169,19 +304,10 @@ export function Chat({
       pending: true,
     };
     onSent(temp);
-    try {
-      await send(convo, body, quoting ?? undefined, attachments);
-      if (convo.invited) onAccepted();
-    } catch (e: any) {
-      setError(
-        e?.code === 'timeout'
-          ? 'Your ship didn’t confirm that message in time. It may still arrive; check before sending it again.'
-          : 'Your ship didn’t take that message. It wasn’t sent.'
-      );
-      setText(body);
-    }
+    outbox.current.set(temp.id, { body, quoting, attachments });
     if (inputRef.current) inputRef.current.style.height = 'auto';
     inputRef.current?.focus();
+    await deliver(temp.id, body, quoting, attachments);
   };
 
   const byId = new Map(msgs.map((m) => [m.id, m]));
@@ -237,6 +363,7 @@ export function Chat({
             el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
+        <div className="log-inner" ref={innerRef}>
         {loading && !msgs.length && (
           <div className="empty">
             <span className="spinner dark" />
@@ -265,6 +392,11 @@ export function Chat({
           }, {});
           return (
             <div key={m.id}>
+              {m.id === divider.current && (
+                <div className="unread-line">
+                  <span>Unread messages</span>
+                </div>
+              )}
               {day && (
                 <div className="day">
                   {new Date(m.sent).toLocaleDateString([], {
@@ -296,10 +428,11 @@ export function Chat({
                     </div>
                   )}
                   <div
-                    className={`bubble ${m.pending ? 'pending' : ''}`}
+                    className={`bubble ${m.failed ? 'failed' : ''}`}
+                    onClick={() => m.failed && setMenu(m)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      if (!m.pending) setMenu(m);
+                      setMenu(m);
                     }}
                   >
                     {m.cite && (
@@ -320,6 +453,7 @@ export function Chat({
                       onImage={setViewer}
                     />
                     <span className="msg-time">
+                      {m.edited && 'edited · '}
                       {timeLabel(m.sent).includes(':')
                         ? timeLabel(m.sent)
                         : new Date(m.sent).toLocaleTimeString([], {
@@ -328,6 +462,14 @@ export function Chat({
                           })}
                     </span>
                   </div>
+                  {m.failed && (
+                    <button
+                      className="msg-failed"
+                      onClick={() => setMenu(m)}
+                    >
+                      ⚠ {m.failed} Tap for options.
+                    </button>
+                  )}
                   {Object.keys(reactCounts).length > 0 && (
                     <div className="reacts">
                       {Object.entries(reactCounts).map(([r, n]) => (
@@ -360,6 +502,7 @@ export function Chat({
             </div>
           );
         })}
+        </div>
       </div>
 
       {convo.invited ? (
@@ -383,7 +526,24 @@ export function Chat({
       ) : (
         <div className="composer">
           {error && <div className="composer-error">{error}</div>}
-          {replyTo && (
+          {editing && (
+            <div className="replying">
+              <span className="ellipsis">
+                <b>Editing</b> {fragmentsText(editing.fragments)}
+              </span>
+              <button
+                className="icon-btn"
+                aria-label="Cancel edit"
+                onClick={() => {
+                  setEditing(null);
+                  setText('');
+                }}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+          )}
+          {replyTo && !editing && (
             <div className="replying">
               <span className="ellipsis">
                 Replying to <b>{nameOf(replyTo.author, contacts)}</b>:{' '}
@@ -464,19 +624,46 @@ export function Chat({
             />
             <button
               className="send"
-              aria-label="Send"
-              disabled={(!text.trim() && !ready.length) || uploading}
+              aria-label={editing ? 'Save' : 'Send'}
+              disabled={
+                editing
+                  ? !text.trim()
+                  : (!text.trim() && !ready.length) || uploading
+              }
               onClick={submit}
             >
-              <Icon name="send" size={20} />
+              <Icon name={editing ? 'check' : 'send'} size={20} />
             </button>
           </div>
         </div>
       )}
 
-      {menu && (
+      {menu && menu.failed && (
         <div className="sheet-back" onClick={() => setMenu(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-note">{menu.failed}</div>
+            {outbox.current.has(menu.id) && (
+              <button
+                className="sheet-item"
+                onClick={() => {
+                  retry(menu);
+                  setMenu(null);
+                }}
+              >
+                <Icon name="send" size={18} /> Send again
+              </button>
+            )}
+            <button className="sheet-item danger" onClick={() => remove(menu)}>
+              <Icon name="trash" size={18} /> Delete
+            </button>
+          </div>
+        </div>
+      )}
+
+      {menu && !menu.failed && (
+        <div className="sheet-back" onClick={() => setMenu(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            {!menu.pending && (
             <div className="quick">
               {QUICK.map((r) => (
                 <button
@@ -490,6 +677,8 @@ export function Chat({
                 </button>
               ))}
             </div>
+            )}
+            {!menu.pending && (
             <button
               className="sheet-item"
               onClick={() => {
@@ -500,6 +689,7 @@ export function Chat({
             >
               <Icon name="reply" size={18} /> Reply
             </button>
+            )}
             <button
               className="sheet-item"
               onClick={() => {
@@ -509,7 +699,60 @@ export function Chat({
                 setMenu(null);
               }}
             >
-              Copy text
+              <Icon name="copy" size={18} /> Copy text
+            </button>
+            {canEdit(convo, menu) && (
+              <button
+                className="sheet-item"
+                onClick={() => {
+                  setEditing(menu);
+                  setReplyTo(null);
+                  setText(fragmentsText(menu.fragments));
+                  setMenu(null);
+                  setTimeout(() => {
+                    const t = inputRef.current;
+                    if (!t) return;
+                    t.focus();
+                    t.style.height = 'auto';
+                    t.style.height = `${Math.min(t.scrollHeight, 140)}px`;
+                  }, 0);
+                }}
+              >
+                <Icon name="edit" size={18} /> Edit
+              </button>
+            )}
+            {menu.author === our && !menu.pending && (
+              <button
+                className="sheet-item danger"
+                onClick={() => {
+                  setConfirmDelete(menu);
+                  setMenu(null);
+                }}
+              >
+                <Icon name="trash" size={18} /> Delete
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div className="sheet-back" onClick={() => setConfirmDelete(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-note">
+              Delete this message for everyone in the chat?
+            </div>
+            <button
+              className="sheet-item danger"
+              onClick={() => remove(confirmDelete)}
+            >
+              <Icon name="trash" size={18} /> Delete
+            </button>
+            <button
+              className="sheet-item"
+              onClick={() => setConfirmDelete(null)}
+            >
+              Cancel
             </button>
           </div>
         </div>
@@ -522,6 +765,30 @@ export function Chat({
       )}
     </div>
   );
+}
+
+/**
+ * The message the unread line goes above: %activity's oldest unread one,
+ * else counting back [count] messages from others. None if all is read.
+ */
+function firstUnread(
+  msgs: Msg[],
+  unread: { count: number; from: string | null } | null,
+  our: string
+): string | null {
+  if (!unread || unread.count <= 0) return null;
+  if (unread.from) {
+    const m = msgs.find((x) => x.id === unread.from);
+    if (m) return m.id;
+  }
+  let i = msgs.length;
+  let n = 0;
+  while (i > 0 && n < unread.count) {
+    i--;
+    if (msgs[i].author !== our) n++;
+  }
+  // everything we have is unread: the line would only sit on top
+  return n && msgs[i] && msgs[i].author !== our ? msgs[i].id : null;
 }
 
 /** Tlon keeps reactions as glyphs, older ones as :shortcodes:. */

@@ -1,7 +1,8 @@
 import { useMemo, type ReactNode } from 'react';
 import sigil from '@urbit/sigil-js';
 
-import type { Contact, Fragment } from './data';
+import { type Contact, type Fragment, splitLinks } from './data';
+import { Embed, embedKind } from './embeds';
 
 /** A ship's avatar: its picture, else its sigil, as Realm draws them. */
 export function Avatar({
@@ -55,9 +56,28 @@ export function Fragments({
   fragments.forEach((f, i) => {
     const [type, value] = Object.entries(f)[0] ?? [];
     switch (type) {
-      case 'plain':
-        out.push(<span key={i}>{value}</span>);
+      case 'plain': {
+        // addresses typed as text (by older clients): links, and their players
+        const parts = splitLinks(String(value ?? ''));
+        if (parts.length === 1 && parts[0].text !== undefined) {
+          out.push(<span key={i}>{value}</span>);
+          break;
+        }
+        parts.forEach((p, j) =>
+          p.link ? (
+            out.push(
+              <a key={`${i}-${j}`} href={p.link} target="_blank" rel="noreferrer">
+                {p.link}
+              </a>
+            ),
+            embedKind(p.link) &&
+              out.push(<Embed key={`${i}-${j}-embed`} url={p.link} onImage={onImage} />)
+          ) : (
+            out.push(<span key={`${i}-${j}`}>{p.text}</span>)
+          )
+        );
         break;
+      }
       case 'break':
         out.push(<br key={i} />);
         break;
@@ -94,13 +114,19 @@ export function Fragments({
           </span>
         );
         break;
-      case 'link':
-        out.push(
-          <a key={i} href={String(value)} target="_blank" rel="noreferrer">
-            {String(value)}
-          </a>
-        );
+      case 'link': {
+        const url = String(value);
+        const kind = embedKind(url);
+        // a picture link is the picture (as on the desktop); the rest keep their link
+        if (kind !== 'image')
+          out.push(
+            <a key={i} href={url} target="_blank" rel="noreferrer">
+              {url}
+            </a>
+          );
+        if (kind) out.push(<Embed key={`${i}-embed`} url={url} onImage={onImage} />);
         break;
+      }
       case 'image':
         out.push(
           <img
@@ -169,6 +195,16 @@ export function Icon({ name, size = 22 }: { name: string; size?: number }) {
     'video-off': 'M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.7 0H14a2 2 0 0 1 2 2v3.3l1 1L23 7v10M1 1l22 22',
     flip: 'M1 4v6h6M23 20v-6h-6M20.5 9A9 9 0 0 0 5.6 5.6L1 10m22 4l-4.6 4.4A9 9 0 0 1 3.5 15',
     bluetooth: 'M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11',
+    check: 'M20 6L9 17l-5-5',
+    copy: 'M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+    edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+    trash: 'M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+    plus: 'M12 5v14M5 12h14',
+    grid: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+    note: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8',
+    image: 'M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 15l-5-5L5 21',
+    link: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
+    alert: 'M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01',
   };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">

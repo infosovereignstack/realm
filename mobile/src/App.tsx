@@ -6,6 +6,9 @@ import {
   type Contact,
   type Convo,
   type Msg,
+  channelKind,
+  createClub,
+  dmConvo,
   eventFor,
   getOur,
   loadActivity,
@@ -20,6 +23,9 @@ import { Login } from './Login';
 import { Inbox } from './Inbox';
 import { Chat } from './Chat';
 import { Settings } from './Settings';
+import { Board } from './Board';
+import { NewChat } from './NewChat';
+import { Complaint } from './Complaint';
 import { Call } from './Call';
 import { AppScreen, Apps, TopBar } from './Apps';
 import { type ShipApp, loadApps } from './shipApps';
@@ -32,7 +38,15 @@ import {
   startCall,
 } from './calls';
 
-type Screen = 'starting' | 'login' | 'inbox' | 'chat' | 'settings' | 'app';
+type Screen =
+  | 'starting'
+  | 'login'
+  | 'inbox'
+  | 'chat'
+  | 'settings'
+  | 'app'
+  | 'new'
+  | 'complaint';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
@@ -47,6 +61,11 @@ export default function App() {
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [open, setOpen] = useState<Convo | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  /** what was unread in the open chat when it opened, for the unread line */
+  const [openUnread, setOpenUnread] = useState<{
+    count: number;
+    from: string | null;
+  } | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
   const [notif, setNotif] = useState<NotificationState | null>(null);
   /** the group whose channels are listed (the desktop's group → channels → chat) */
@@ -160,11 +179,13 @@ export default function App() {
     setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
     setMsgs([]);
+    setOpenUnread(c.unread > 0 ? { count: c.unread, from: c.unreadFrom ?? null } : null);
     setScreen('chat');
     Ship.setOpenChat({ chat: c.path });
     setLoadingChat(true);
     try {
-      setMsgs(await loadHistory(c.path));
+      // enough to reach the first unread message
+      setMsgs(await loadHistory(c.path, Math.max(100, c.unread + 30)));
     } finally {
       setLoadingChat(false);
     }
@@ -252,6 +273,8 @@ export default function App() {
       else if (screenRef.current === 'inbox' && groupRef.current)
         setGroup(null);
       else if (screenRef.current === 'settings') setScreen('inbox');
+      else if (screenRef.current === 'new') setScreen('inbox');
+      else if (screenRef.current === 'complaint') setScreen('settings');
       else CapApp.minimizeApp();
     });
     CapApp.addListener('resume', () => {
@@ -322,12 +345,14 @@ export default function App() {
             if (list.some((m) => m.id === msg.id))
               return list.map((m) => (m.id === msg.id ? msg : m));
             // our own message came back: it replaces the one we drew while sending
-            const text = fragmentsText(msg.fragments);
+            const flat = (f: Msg['fragments']) =>
+              fragmentsText(f).replace(/\s+/g, ' ');
+            const text = flat(msg.fragments);
             const pending = list.findIndex(
               (m) =>
-                m.pending &&
+                (m.pending || m.failed) &&
                 m.author === msg.author &&
-                fragmentsText(m.fragments) === text
+                flat(m.fragments) === text
             );
             const rest =
               pending >= 0 ? list.filter((_, i) => i !== pending) : list;
@@ -381,6 +406,7 @@ export default function App() {
           url={saved.url}
           onClose={() => setScreen('inbox')}
           onChanged={setNotif}
+          onComplaint={() => setScreen('complaint')}
           onLoggedOut={() => {
             setGroup(null);
             setApp(null);
@@ -388,6 +414,37 @@ export default function App() {
             setConvos([]);
             setPreviews({});
             setScreen('login');
+          }}
+        />
+        {overlay}
+      </>
+    );
+  }
+  if (screen === 'complaint') {
+    return (
+      <>
+        <Complaint onBack={() => setScreen('settings')} />
+        {overlay}
+      </>
+    );
+  }
+  if (screen === 'new') {
+    return (
+      <>
+        <NewChat
+          contacts={contacts}
+          onBack={() => setScreen('inbox')}
+          onStart={async (ships, title) => {
+            if (ships.length === 1) {
+              const existing = convosRef.current.find(
+                (c) => c.whom.kind === 'dm' && c.whom.ship === ships[0]
+              );
+              openConvo(existing ?? dmConvo(ships[0]));
+              return;
+            }
+            const club = await createClub(ships, title);
+            setConvos((list) => [club, ...list]);
+            openConvo(club);
           }}
         />
         {overlay}
@@ -415,16 +472,35 @@ export default function App() {
       onSettings={() => setScreen('settings')}
     />
   );
-  if (screen === 'chat' && open) {
+  if (screen === 'chat' && open && channelKind(open) !== 'chat') {
     return (
       <>
-        <Chat
+        <Board
+          key={open.path}
           convo={open}
           msgs={msgs}
           contacts={contacts}
           loading={loadingChat}
           onBack={closeConvo}
+          onChange={setMsgs}
+        />
+        {overlay}
+      </>
+    );
+  }
+  if (screen === 'chat' && open) {
+    return (
+      <>
+        <Chat
+          key={open.path}
+          convo={open}
+          msgs={msgs}
+          contacts={contacts}
+          loading={loadingChat}
+          unread={openUnread}
+          onBack={closeConvo}
           onSent={(m) => setMsgs((list) => [...list, m])}
+          onChange={setMsgs}
           onAccepted={() => {
             const c = { ...open, invited: false };
             setOpen(c);
@@ -462,6 +538,7 @@ export default function App() {
         onOpenGroup={openGroup}
         onCloseGroup={() => setGroup(null)}
         onSettings={() => setScreen('settings')}
+        onNewChat={() => setScreen('new')}
         top={top}
       />
       {overlay}

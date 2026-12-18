@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 
-import { type NotificationState, type UpdateInfo, Ship } from './ship';
+import {
+  type NotificationState,
+  type ReachSettings,
+  type UpdateInfo,
+  Ship,
+} from './ship';
 import { type Theme, getTheme, setTheme } from './theme';
 import { type Contact, getOur } from './data';
 import { Avatar, Icon } from './components';
@@ -13,6 +18,7 @@ export function Settings({
   onClose,
   onLoggedOut,
   onChanged,
+  onComplaint,
 }: {
   contacts: Record<string, Contact>;
   status: string;
@@ -20,6 +26,7 @@ export function Settings({
   onClose: () => void;
   onLoggedOut: () => void;
   onChanged: (s: NotificationState) => void;
+  onComplaint: () => void;
 }) {
   const our = getOur();
   const [state, setState] = useState<NotificationState | null>(null);
@@ -93,6 +100,8 @@ export function Settings({
           )}
         </div>
 
+        <Reach ship={our} />
+
         <div className="card">
           <div className="card-title">Appearance</div>
           <div className="segmented" role="radiogroup" aria-label="Appearance">
@@ -128,7 +137,77 @@ export function Settings({
           Log out
         </button>
         <div className="version">Realm for Android {__APP_VERSION__}</div>
+        <button className="link-btn" onClick={onComplaint}>
+          Submit a complaint
+        </button>
       </div>
+    </div>
+  );
+}
+
+const AFTER = [5, 10, 15, 20, 30, 45, 60, 120, 180, 240, 360, 480, 720, 1440];
+const afterLabel = (m: number) =>
+  m < 60 ? `${m} minutes` : m === 60 ? '1 hour' : `${m / 60} hours`;
+
+/** A notification, or an alarm, when Realm has lost the ship for a while (ShipService). */
+function Reach({ ship }: { ship: string }) {
+  const [r, setR] = useState<ReachSettings | null>(null);
+  useEffect(() => {
+    Ship.reachSettings().then(setR).catch(() => undefined);
+  }, []);
+  if (!r) return null;
+  const save = (p: Partial<ReachSettings>) => {
+    const next = { ...r, ...p };
+    setR(next);
+    Ship.setReachSettings(next).catch(() => undefined);
+  };
+  const minutes = AFTER.includes(r.minutes)
+    ? AFTER
+    : [...AFTER, r.minutes].sort((a, b) => a - b);
+  return (
+    <div className="card">
+      <div className="card-title">Unable to reach ship</div>
+      <p className="card-text">
+        A notification when Realm has been out of touch with {ship} for a
+        while.
+      </p>
+      <label className="step toggle">
+        <span className="step-label">Notify me</span>
+        <input
+          type="checkbox"
+          checked={r.on}
+          onChange={(e) => save({ on: e.target.checked })}
+        />
+      </label>
+      <div className={`step ${r.on ? '' : 'off'}`}>
+        <span className="step-label">After</span>
+        <select
+          className="form-input inline"
+          value={r.minutes}
+          disabled={!r.on}
+          onChange={(e) => save({ minutes: Number(e.target.value) })}
+        >
+          {minutes.map((m) => (
+            <option key={m} value={m}>
+              {afterLabel(m)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className={`step toggle ${r.on ? '' : 'off'}`}>
+        <span className="step-label">
+          Play an alarm
+          <span className="step-sub">
+            Rings until you open the notification or Realm reconnects
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={r.alarm}
+          disabled={!r.on}
+          onChange={(e) => save({ alarm: e.target.checked })}
+        />
+      </label>
     </div>
   );
 }

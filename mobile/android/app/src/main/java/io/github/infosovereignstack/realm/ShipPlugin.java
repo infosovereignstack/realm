@@ -302,6 +302,33 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     }
 
     @PluginMethod
+    public void deviceInfo(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("manufacturer", android.os.Build.MANUFACTURER);
+        o.put("model", android.os.Build.MODEL);
+        o.put("android", android.os.Build.VERSION.RELEASE);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void reachSettings(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("on", ShipService.reachOn(getContext()));
+        o.put("minutes", ShipService.reachMinutes(getContext()));
+        o.put("alarm", ShipService.reachAlarm(getContext()));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void setReachSettings(PluginCall call) {
+        ShipService.setReach(getContext(),
+                Boolean.TRUE.equals(call.getBoolean("on", true)),
+                call.getInt("minutes", 30),
+                Boolean.TRUE.equals(call.getBoolean("alarm", false)));
+        call.resolve();
+    }
+
+    @PluginMethod
     public void setSpeaker(PluginCall call) {
         Calls.speaker(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false)));
         call.resolve();

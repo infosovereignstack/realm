@@ -96,6 +96,11 @@ interface ShipPlugin {
   appBack(): Promise<{ went: boolean }>;
   reloadApp(): Promise<void>;
   showApp(o: { visible: boolean }): Promise<void>;
+  // the phone, for complaints
+  deviceInfo(): Promise<{ manufacturer: string; model: string; android: string }>;
+  // "Unable to reach ship" (ShipService.java)
+  reachSettings(): Promise<ReachSettings>;
+  setReachSettings(o: ReachSettings): Promise<void>;
   addListener(
     event: 'appProgress',
     fn: (e: { percent: number }) => void
@@ -111,6 +116,14 @@ export type UpdateInfo = {
   error: string | null;
   auto?: boolean;
   checkError?: string;
+};
+
+export type ReachSettings = {
+  on: boolean;
+  /** how long out of touch before the notification */
+  minutes: number;
+  /** ring an alarm with it */
+  alarm: boolean;
 };
 
 export type NotificationState = {

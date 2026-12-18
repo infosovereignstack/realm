@@ -9,8 +9,10 @@ import {
   channelPath,
   clubPath,
   dmPath,
+  dot,
   essay,
   fragmentsToStory,
+  newClubId,
   newWritId,
   redotWrit,
   sig,
@@ -34,9 +36,17 @@ export type Convo = {
   members?: string[];
   source: string;
   unread: number;
+  /** the oldest unread message, as %activity has it (a Msg id) */
+  unreadFrom?: string | null;
   recency: number;
   invited?: boolean;
 };
+
+/** A group channel's kind: chat, gallery (heap) or notebook (diary). */
+export const channelKind = (c: Convo) =>
+  c.whom.kind === 'channel'
+    ? (c.whom.nest.split('/')[0] as 'chat' | 'heap' | 'diary')
+    : 'chat';
 
 export type Msg = {
   id: string;
@@ -46,7 +56,17 @@ export type Msg = {
   cite: CiteRef | null;
   reacts: Record<string, string>;
   replies: number;
+  /** a note's paragraphs (Tlon's verses), each its own block */
+  paragraphs?: Fragment[][];
+  /** a gallery item's or note's title, and a note's cover image */
+  title?: string;
+  image?: string;
+  /** drawn while the ship hasn't confirmed it yet */
   pending?: boolean;
+  /** the ship refused it (or didn't answer): why */
+  failed?: string;
+  /** edited after it was sent */
+  edited?: boolean;
 };
 
 export type Contact = {
@@ -117,6 +137,7 @@ export async function loadInbox(): Promise<Convo[]> {
       ...c,
       source,
       unread: sum ? Number(sum.count ?? 0) : 0,
+      unreadFrom: unreadFromOf(c.whom, sum),
       recency: sum ? Number(sum.recency ?? 0) : 0,
     });
   };
@@ -152,7 +173,7 @@ export async function loadInbox(): Promise<Convo[]> {
   }
   for (const [flag, group] of Object.entries<any>(groups ?? {})) {
     for (const [nest, channel] of Object.entries<any>(group?.channels ?? {})) {
-      if (!nest.startsWith('chat/')) continue;
+      if (!/^(chat|heap|diary)\//.test(nest)) continue;
       add({
         path: channelPath(flag, nest),
         whom: { kind: 'channel', nest, group: flag },
@@ -227,6 +248,17 @@ async function lightGroups() {
   return null;
 }
 
+/**
+ * Where a conversation's unread messages start: %activity's unread point
+ * is the oldest unread message, ~author/time; a channel's posts go by time.
+ */
+export function unreadFromOf(whom: Whom, sum: any): string | null {
+  const id = sum?.unread?.id;
+  if (typeof id !== 'string' || !id) return null;
+  const local = undot(id);
+  return whom.kind === 'channel' ? local.slice(local.lastIndexOf('/') + 1) : local;
+}
+
 /** The activity summary per source, for refreshing unread counts. */
 export const loadActivity = () =>
   scry<Record<string, any>>('activity', '/v4/activity');
@@ -238,6 +270,7 @@ const historyVersion = new Map<string, string>();
 
 /** The newest [count] posts of a conversation, oldest first. */
 export async function loadHistory(path: string, count = 100): Promise<Msg[]> {
+  count = Math.max(1, Math.min(Math.round(count), 500));
   const whom = whomOfPath(path);
   if (!whom) return [];
   const isChannel = whom.kind === 'channel';
@@ -285,6 +318,11 @@ export function toMsg(post: any): Msg | null {
   for (const [who, r] of Object.entries<any>(seal.reacts ?? {})) {
     if (typeof r === 'string') reacts[sig(who)] = r;
   }
+  // a note's or gallery item's title: meta now, kind-data on older ships
+  const kd = e['kind-data'];
+  const title: string =
+    e.meta?.title || kd?.diary?.title || (typeof kd?.heap === 'string' ? kd.heap : '') || '';
+  const image: string = e.meta?.image || kd?.diary?.image || '';
   return {
     id: undot(String(seal.id)),
     author: authorOf(e.author),
@@ -295,6 +333,13 @@ export function toMsg(post: any): Msg | null {
     replies:
       Object.keys(seal.replies ?? {}).length ||
       Number(seal.meta?.replyCount ?? 0),
+    title: title || undefined,
+    image: image || undefined,
+    paragraphs:
+      e.kind === '/diary' || kd?.diary
+        ? (e.content ?? []).map((v: any) => storyToFragments([v]).fragments)
+        : undefined,
+    edited: !!(post.revision && post.revision !== '0'),
   };
 }
 
@@ -321,7 +366,7 @@ export function eventFor(
   if (app === 'channels') {
     const nest: string | undefined = data?.nest;
     const response = data?.response;
-    if (!nest?.startsWith('chat/') || !response) return null;
+    if (!/^(chat|heap|diary)\//.test(nest ?? '') || !response) return null;
     const wrap = response.post;
     if (!wrap?.id) return { path: `nest:${nest}` };
     const set = wrap['r-post']?.set;
@@ -369,7 +414,7 @@ export async function send(
   // a file link and the text after it: a line apart, not run together
   if (text && attachments.length && !attachments[attachments.length - 1].image)
     fragments.push({ content: { break: '' } });
-  if (text) fragments.push({ content: { plain: text } });
+  if (text) fragments.push(...linesToFragments(text));
   let cite: any;
   if (replyTo) {
     if (whom.kind === 'channel') {
@@ -454,4 +499,216 @@ export async function markRead(convo: Convo) {
   await poke('activity', 'activity-action', {
     read: { source, action: { all: { time: null, deep: false } } },
   }).catch(() => undefined);
+}
+
+// ---------------------------------------------------------------
+// deleting and editing
+
+/** Deletes one of our messages (a group's admins may delete others' too). */
+export async function deleteMsg(convo: Convo, msg: Msg) {
+  const whom = convo.whom;
+  if (whom.kind === 'dm') {
+    return pokeTlon('chat', 'chat-dm-action', {
+      ship: whom.ship,
+      diff: { id: redotWrit(msg.id), delta: { del: null } },
+    });
+  }
+  if (whom.kind === 'club') {
+    return pokeTlon('chat', 'chat-club-action', {
+      id: whom.id,
+      diff: {
+        uid: '0v4',
+        delta: { writ: { id: redotWrit(msg.id), delta: { del: null } } },
+      },
+    });
+  }
+  return pokeTlon('channels', 'channel-action', {
+    channel: { nest: whom.nest, action: { post: { del: dot(msg.id) } } },
+  });
+}
+
+/** Tlon edits posts in a group's channels; DMs and group DMs can't be edited. */
+export const canEdit = (convo: Convo, msg: Msg) =>
+  convo.whom.kind === 'channel' &&
+  msg.author === our &&
+  !msg.pending &&
+  !msg.failed &&
+  !msg.fragments.some((f) => 'image' in f);
+
+/** Replaces the text of one of our channel posts, keeping what it quotes. */
+export async function editMsg(
+  convo: Convo,
+  msg: Msg,
+  text: string,
+  opts?: { title?: string; image?: string }
+) {
+  const whom = convo.whom;
+  if (whom.kind !== 'channel') throw new Error('Tlon doesn’t edit DMs');
+  const cite = msg.cite
+    ? {
+        chan: {
+          nest: msg.cite.nest ?? whom.nest,
+          where: `/msg/${msg.cite.author ? `${msg.cite.author}/` : ''}${dot(
+            msg.cite.msgTime
+          )}`,
+        },
+      }
+    : undefined;
+  const kind = `/${channelKind(convo)}`;
+  const story =
+    kind === '/diary'
+      ? paragraphs(text)
+      : fragmentsToStory(linesToFragments(text) as any, cite);
+  const title = opts?.title ?? msg.title;
+  const image = opts?.image ?? msg.image;
+  const post = {
+    ...essay(story, our, msg.sent),
+    kind,
+    meta: kind === '/diary' || title || image ? boardMeta(title, image) : null,
+  };
+  await pokeTlon('channels', 'channel-action', {
+    channel: {
+      nest: whom.nest,
+      action: { post: { edit: { id: dot(msg.id), essay: post } } },
+    },
+  });
+  return storyToFragments(story).fragments;
+}
+
+/** Text with line breaks and its web addresses as links, as Tlon keeps it. */
+function linesToFragments(text: string) {
+  const out: { content: Record<string, string> }[] = [];
+  text.split('\n').forEach((line, i) => {
+    if (i) out.push({ content: { break: '' } });
+    for (const part of splitLinks(line)) {
+      if (part.link) out.push({ content: { link: part.link } });
+      else if (part.text) out.push({ content: { plain: part.text } });
+    }
+  });
+  return out;
+}
+
+const URL_RE = /https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'’]/g;
+
+/** A line as text and the web addresses in it. */
+export function splitLinks(line: string): { text?: string; link?: string }[] {
+  const out: { text?: string; link?: string }[] = [];
+  let last = 0;
+  for (const m of line.matchAll(URL_RE)) {
+    const at = m.index ?? 0;
+    if (at > last) out.push({ text: line.slice(last, at) });
+    out.push({ link: m[0] });
+    last = at + m[0].length;
+  }
+  if (last < line.length) out.push({ text: line.slice(last) });
+  return out;
+}
+
+/** Each paragraph its own verse, as Tlon's notebook editor writes them. */
+const paragraphs = (text: string) =>
+  text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .flatMap((p) => fragmentsToStory(linesToFragments(p) as any));
+
+const boardMeta = (title?: string, image?: string) => ({
+  title: title ?? '',
+  description: '',
+  image: image ?? '',
+  cover: '',
+});
+
+// ---------------------------------------------------------------
+// galleries and notebooks
+
+/** Adds an image, a link or some text to a gallery. */
+export async function addToGallery(
+  convo: Convo,
+  item: { image?: Attachment; link?: string; text?: string }
+) {
+  const whom = convo.whom;
+  if (whom.kind !== 'channel') return;
+  const fragments: { content: Record<string, string>; metadata?: any }[] = [];
+  if (item.image)
+    fragments.push({
+      content: { image: item.image.url },
+      metadata: {
+        width: String(item.image.width ?? 0),
+        height: String(item.image.height ?? 0),
+      },
+    });
+  if (item.link) fragments.push({ content: { link: item.link } });
+  if (item.text) fragments.push(...linesToFragments(item.text));
+  const story = fragmentsToStory(fragments as any);
+  const post = { ...essay(story, our, Date.now()), kind: '/heap', meta: null };
+  await pokeTlon('channels', 'channel-action', {
+    channel: { nest: whom.nest, action: { post: { add: post } } },
+  });
+}
+
+/** Publishes a note: a title, an optional cover image, and its text. */
+export async function addNote(
+  convo: Convo,
+  note: { title: string; body: string; cover?: string }
+) {
+  const whom = convo.whom;
+  if (whom.kind !== 'channel') return;
+  const story = paragraphs(note.body);
+  const post = {
+    ...essay(story, our, Date.now()),
+    kind: '/diary',
+    meta: boardMeta(note.title, note.cover),
+  };
+  await pokeTlon('channels', 'channel-action', {
+    channel: { nest: whom.nest, action: { post: { add: post } } },
+  });
+}
+
+// ---------------------------------------------------------------
+// new conversations
+
+/** A DM with [ship] as a conversation, before there's anything in it. */
+export function dmConvo(ship: string): Convo {
+  const s = sig(ship);
+  return {
+    path: dmPath(s),
+    whom: { kind: 'dm', ship: s },
+    title: s,
+    peer: s,
+    source: sourceOf({ kind: 'dm', ship: s }),
+    unread: 0,
+    recency: Date.now(),
+  };
+}
+
+/** Starts a group DM with [ships], as the desktop's new-chat button does. */
+export async function createClub(ships: string[], title = ''): Promise<Convo> {
+  const hive = Array.from(new Set(ships.map(sig))).filter((s) => s !== our);
+  const id = newClubId();
+  await poke('chat', 'chat-club-create', { id, hive });
+  if (title)
+    await pokeTlon('chat', 'chat-club-action', {
+      id,
+      diff: {
+        uid: '0v4',
+        delta: { meta: { title, description: '', image: '', cover: '' } },
+      },
+    }).catch(() => undefined);
+  const whom: Whom = { kind: 'club', id };
+  return {
+    path: clubPath(id),
+    whom,
+    title: title || hive.join(', '),
+    members: [our, ...hive],
+    source: sourceOf(whom),
+    unread: 0,
+    recency: Date.now(),
+  };
+}
+
+/** A ship name someone typed, made proper (~sampel-palnet), or null. */
+export function shipName(s: string): string | null {
+  const t = s.trim().toLowerCase().replace(/^~?/, '~');
+  return /^~[a-z]{3}(-?[a-z]{3}){0,7}$/.test(t.replace(/--/g, '-')) ? t : null;
 }

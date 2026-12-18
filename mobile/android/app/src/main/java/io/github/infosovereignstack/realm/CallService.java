@@ -109,14 +109,26 @@ public class CallService extends ConnectionService {
         }
     }
 
-    /** The call is up (answered here, or connected): Android gives it the audio. */
-    static void activate(String id) {
+    /** Speaker on, as the user last chose (off at the start of each call). */
+    static volatile boolean wantSpeaker = false;
+
+    /**
+     * The call is up (answered here, or [connected]): Android gives it the
+     * audio. Once the sound flows, the WebView's own audio can grab the
+     * loudspeaker for itself (an answered call, after Android had already
+     * put it on Bluetooth): for a few seconds, Bluetooth is put back.
+     */
+    static void activate(String id, boolean connected) {
         Line l = lines.get(id);
         if (l == null) {
             activeSoon.put(id, true);
             return;
         }
-        if (l.getState() != Connection.STATE_ACTIVE) l.setActive();
+        if (l.getState() != Connection.STATE_ACTIVE) {
+            wantSpeaker = false;
+            l.setActive();
+        }
+        if (connected) l.guard();
     }
 
     /** The call ended, for [cause] (a DisconnectCause code). */
@@ -137,6 +149,7 @@ public class CallService extends ConnectionService {
 
     /** Speaker on or off, when Android holds the call. False if it doesn't. */
     static boolean route(boolean speaker) {
+        wantSpeaker = speaker;
         for (Line l : lines.values()) {
             if (l.getState() != Connection.STATE_ACTIVE) continue;
             CallAudioState s = l.getCallAudioState();
@@ -208,6 +221,7 @@ public class CallService extends ConnectionService {
     public Connection onCreateOutgoingConnection(PhoneAccountHandle account, ConnectionRequest request) {
         Line l = line(request, false);
         if (l == null) return Connection.createFailedConnection(new DisconnectCause(DisconnectCause.ERROR));
+        wantSpeaker = false;
         if (ShipService.inCallWith == null) {
             // the page hung up while Android set up
             lines.remove(l.id);
@@ -228,6 +242,9 @@ public class CallService extends ConnectionService {
         final Context ctx;
         final String id;
         final String peer;
+        /** Until when an unasked-for switch to the loudspeaker is undone. */
+        private volatile long guardUntil = 0;
+        private int undone = 0;
 
         Line(Context ctx, String id, String peer, String name) {
             this.ctx = ctx;
@@ -275,8 +292,27 @@ public class CallService extends ConnectionService {
             Calls.silence(ctx, id);
         }
 
+        /** The sound is flowing: keep it on Bluetooth for a few seconds, if that's where it is meant to be. */
+        void guard() {
+            guardUntil = System.currentTimeMillis() + 8000;
+            undone = 0;
+            keepBluetooth(getCallAudioState());
+        }
+
+        private boolean keepBluetooth(CallAudioState s) {
+            if (s == null || wantSpeaker || getState() != STATE_ACTIVE) return false;
+            if (System.currentTimeMillis() > guardUntil || undone >= 4) return false;
+            if ((s.getSupportedRouteMask() & CallAudioState.ROUTE_BLUETOOTH) == 0) return false;
+            if (s.getRoute() == CallAudioState.ROUTE_BLUETOOTH) return false;
+            undone++;
+            Log.i(TAG, "audio went to " + routeName(s) + "; back to Bluetooth");
+            setAudioRoute(CallAudioState.ROUTE_BLUETOOTH);
+            return true;
+        }
+
         @Override
         public void onCallAudioStateChanged(CallAudioState state) {
+            if (keepBluetooth(state)) return; // the next change reports where it went
             ShipPlugin.emitAudio(routeName(state), state != null
                     && (state.getSupportedRouteMask() & CallAudioState.ROUTE_BLUETOOTH) != 0);
         }

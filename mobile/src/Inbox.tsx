@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo, useState } from 'react';
 
 import type { Contact, Convo, GroupEntry } from './data';
-import { getOur, inboxEntries } from './data';
+import { channelKind, getOur, inboxEntries } from './data';
 import { Avatar, Icon, nameOf, timeLabel } from './components';
 
 /**
@@ -20,6 +20,7 @@ export function Inbox({
   onOpenGroup,
   onCloseGroup,
   onSettings,
+  onNewChat,
   top,
 }: {
   convos: Convo[];
@@ -35,10 +36,13 @@ export function Inbox({
   onOpenGroup: (flag: string) => void;
   onCloseGroup: () => void;
   onSettings: () => void;
+  /** the desktop chat's + : a new DM or group chat */
+  onNewChat: () => void;
   /** the top bar (Apps.tsx's TopBar), when no group is open */
   top: ReactNode;
 }) {
   const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
   const entries = useMemo(() => inboxEntries(convos), [convos]);
   const openGroup = group
     ? entries.find((e) => e.kind === 'group' && e.group.flag === group)
@@ -102,13 +106,32 @@ export function Inbox({
         </button>
       )}
 
-      <div className="search">
-        <Icon name="search" size={18} />
-        <input
-          placeholder="Search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+      <div className="search-row">
+        <div className="search">
+          <Icon name="search" size={18} />
+          <input
+            placeholder="Search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => setSearching(true)}
+            onBlur={() => setSearching(false)}
+          />
+        </div>
+        {/* the desktop's + beside the search, while searching (not in a group's channels) */}
+        {!groupEntry && (searching || !!query) && (
+          <button
+            className="icon-btn new-chat"
+            aria-label="New message"
+            // keep the search focused, so the button doesn't vanish before the tap lands
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setQuery('');
+              onNewChat();
+            }}
+          >
+            <Icon name="plus" size={22} />
+          </button>
+        )}
       </div>
 
       <div className="list">
@@ -166,7 +189,9 @@ function ConvoRow({
     ? 'Wants to chat with you'
     : preview ??
       (inGroup
-        ? 'No messages yet'
+        ? channelKind(c) === 'chat'
+          ? 'No messages yet'
+          : 'Nothing posted yet'
         : c.subtitle
         ? c.subtitle
         : c.peer && contacts[c.peer]?.nickname
@@ -179,7 +204,13 @@ function ConvoRow({
           className="avatar letter channel"
           style={{ width: 44, height: 44 }}
         >
-          #
+          {channelKind(c) === 'heap' ? (
+            <Icon name="grid" size={20} />
+          ) : channelKind(c) === 'diary' ? (
+            <Icon name="note" size={20} />
+          ) : (
+            '#'
+          )}
         </span>
       ) : (
         <ConvoAvatar c={c} contacts={contacts} />
