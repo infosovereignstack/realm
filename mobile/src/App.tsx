@@ -26,6 +26,7 @@ import {
   loadOlder,
   knowShips,
   markRead,
+  markGroupRead,
   mergeNewest,
   mergeOlder,
   setOur,
@@ -861,6 +862,12 @@ export default function App() {
         onDecline={async (flag) => {
           await declineInvite(flag);
           setInvites((l) => l.filter((i) => i.flag !== flag));
+        }}
+        onMarkGroupRead={async (flag) => {
+          await markGroupRead(flag);
+          setConvos((list) =>
+            list.map((c) => (c.whom.kind === 'channel' && c.whom.group === flag ? { ...c, unread: 0 } : c))
+          );
         }}
         onLeave={async (flag) => {
           await leaveGroup(flag);

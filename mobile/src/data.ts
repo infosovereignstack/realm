@@ -632,6 +632,51 @@ export async function markRead(convo: Convo) {
   }).catch(() => undefined);
 }
 
+/** Marks every channel of a group read, with their threads. */
+export async function markGroupRead(flag: string) {
+  await poke('activity', 'activity-action', {
+    read: { source: { group: flag }, action: { all: { time: null, deep: true } } },
+  });
+}
+
+/**
+ * How a group notifies: as the ship's default, every message, only
+ * mentions and replies to us, or never (its unread counts stay).
+ */
+export type GroupVolume = 'default' | 'all' | 'replies' | 'mute';
+
+// the event types every %activity since v8 knows (reactions follow their post's setting)
+const MENTIONS = ['post-mention', 'reply-mention', 'dm-post-mention', 'dm-reply-mention'];
+const POSTS = ['post', 'dm-post', 'dm-invite', 'flag-post'];
+const REPLIES = ['reply', 'dm-reply', 'flag-reply'];
+const GROUP_EVENTS = ['group-ask', 'group-join', 'group-kick', 'group-role', 'group-invite'];
+
+function volumeMap(level: Exclude<GroupVolume, 'default'>) {
+  const v = (unreads: boolean, notify: boolean) => ({ unreads, notify });
+  const m: Record<string, { unreads: boolean; notify: boolean }> = {};
+  for (const t of MENTIONS) m[t] = v(true, level !== 'mute');
+  for (const t of POSTS) m[t] = v(true, level === 'all');
+  for (const t of REPLIES) m[t] = v(true, level !== 'mute');
+  // someone asking in, or an invite: worth a notification unless muted
+  for (const t of GROUP_EVENTS) m[t] = v(false, level !== 'mute' && (t === 'group-ask' || t === 'group-invite'));
+  return m;
+}
+
+export async function groupVolume(flag: string): Promise<GroupVolume> {
+  const all = await scry<Record<string, Record<string, { notify?: boolean }>>>('activity', '/v4/volume-settings');
+  const m = all?.[`group/${flag}`];
+  if (!m) return 'default';
+  if (m.post?.notify) return 'all';
+  if (m.reply?.notify || m['post-mention']?.notify) return 'replies';
+  return 'mute';
+}
+
+export async function setGroupVolume(flag: string, level: GroupVolume) {
+  await poke('activity', 'activity-action', {
+    adjust: { source: { group: flag }, volume: level === 'default' ? null : volumeMap(level) },
+  });
+}
+
 // ---------------------------------------------------------------
 // deleting and editing
 

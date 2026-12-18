@@ -318,7 +318,8 @@ export async function joinRoom(rid: string) {
   if (!r) return;
   if (state.current && state.current !== rid) leaveRoom();
   if (state.current === rid) return;
-  patch({ current: rid, phase: 'joining', error: null, muted: false });
+  // in muted, as on a conference line: unmute to speak
+  patch({ current: rid, phase: 'joining', error: null, muted: true });
   memberInfo.clear();
   try {
     mic = await navigator.mediaDevices.getUserMedia({
@@ -328,6 +329,7 @@ export async function joinRoom(rid: string) {
     end('Realm needs the microphone for rooms. Allow it for Realm in Android’s settings (Apps › Realm › Permissions).');
     return;
   }
+  mic.getAudioTracks().forEach((t) => (t.enabled = !state.muted));
   // Android's call: the microphone stays on behind the lock screen, and the audio goes where calls go
   Ship.inCall({ peer: `room:${r.title}`, id: rid, out: true }).catch(() => undefined);
   retries = 0;

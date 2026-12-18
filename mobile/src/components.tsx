@@ -186,6 +186,8 @@ export function Icon({ name, size = 22 }: { name: string; size?: number }) {
     flip: 'M1 4v6h6M23 20v-6h-6M20.5 9A9 9 0 0 0 5.6 5.6L1 10m22 4l-4.6 4.4A9 9 0 0 1 3.5 15',
     bluetooth: 'M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11',
     check: 'M20 6L9 17l-5-5',
+    bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
+    'check-all': 'M2 12l5 5L18 6M12 16l1 1L22 8',
     copy: 'M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
     edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
     trash: 'M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
@@ -245,4 +247,60 @@ function RichLink({
       {show && <Embed url={url} onImage={onImage} />}
     </>
   );
+}
+
+/**
+ * A long press, for elements Android's WebView gives no context menu
+ * (buttons): props to spread on the element. The tap that ends a hold
+ * doesn't count as a click. One finger at a time, so the state is shared
+ * (and survives the re-renders a hold causes).
+ */
+const press = { timer: null as ReturnType<typeof setTimeout> | null, x: 0, y: 0, held: false };
+// the click a hold ends with lands on whatever the hold opened (a menu's backdrop): not a click
+if (typeof window !== 'undefined')
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (!press.held) return;
+      press.held = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true
+  );
+// after a context menu Android sends no click at all: then the next tap is a real one
+if (typeof window !== 'undefined')
+  window.addEventListener(
+    'pointerup',
+    () => {
+      if (press.held) setTimeout(() => (press.held = false), 300);
+    },
+    true
+  );
+const cancelPress = () => {
+  if (press.timer) clearTimeout(press.timer);
+  press.timer = null;
+};
+export function longPress(onLong: () => void, ms = 480) {
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      cancelPress();
+      press.held = false;
+      press.x = e.clientX;
+      press.y = e.clientY;
+      press.timer = setTimeout(() => {
+        press.timer = null;
+        press.held = true;
+        navigator.vibrate?.(12);
+        onLong();
+      }, ms);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      // a scroll, not a hold
+      if (Math.abs(e.clientX - press.x) > 10 || Math.abs(e.clientY - press.y) > 10) cancelPress();
+    },
+    onPointerUp: cancelPress,
+    onPointerCancel: cancelPress,
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  };
 }

@@ -470,7 +470,7 @@ textarea {
   align-items: center;
   gap: 8px;
   margin: 14px 0 6px;
-  color: #e5484d;
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
 }
@@ -1895,6 +1895,15 @@ a.holdable {
 }
 .room-row .btn {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  line-height: 1;
+}
+.room-row .btn:not(.ghost) {
+  background: var(--text);
+  color: var(--on-text);
 }
 .room-row.current {
   background: rgba(78, 158, 253, 0.08);
@@ -2022,4 +2031,58 @@ a.holdable {
   font-size: 10px;
   line-height: 15px;
   text-align: center;
+}
+
+/* a group's menu (long press on it) */
+.group-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 12px 12px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.group-menu-head .col {
+  min-width: 0;
+}
+.group-menu-title {
+  font-weight: 600;
+  font-size: 16px;
+}
+.group-menu .grow {
+  flex: 1;
+}
+.sheet-value {
+  color: var(--text-2);
+  font-size: 14px;
+}
+.sheet-item.level {
+  align-items: flex-start;
+}
+.level-check {
+  width: 18px;
+  flex: none;
+  padding-top: 1px;
+}
+.sheet-note.error {
+  color: #e5484d;
+}
+.group-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.group-tile .bar-title {
+  flex: 1;
+}
+.group-menu .col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
