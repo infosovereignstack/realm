@@ -14,17 +14,64 @@ export function TopBar({
   contacts,
   status,
   onSettings,
+  onProfile,
+  onRooms,
 }: {
   mode: Mode;
   onMode: (m: Mode) => void;
   contacts: Record<string, Contact>;
   status: string;
   onSettings: () => void;
+  onProfile: () => void;
+  onRooms?: () => void;
 }) {
   const our = getOur();
+  const [menu, setMenu] = useState(false);
   return (
     <header className="bar">
-      <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
+      <button
+        className="sigil-btn"
+        aria-label="You"
+        aria-expanded={menu}
+        onClick={() => setMenu((m) => !m)}
+      >
+        <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
+      </button>
+      {menu && (
+        <>
+          <div className="pop-back" onClick={() => setMenu(false)} />
+          <div className="pop">
+            <button
+              className="pop-item"
+              onClick={() => {
+                setMenu(false);
+                onProfile();
+              }}
+            >
+              <Icon name="user" size={18} />
+              <span className="col">
+                <b>Your profile</b>
+                <span className="pop-sub">{contacts[our]?.nickname || our}</span>
+              </span>
+            </button>
+            {onRooms && (
+              <button
+                className="pop-item"
+                onClick={() => {
+                  setMenu(false);
+                  onRooms();
+                }}
+              >
+                <Icon name="users" size={18} />
+                <span className="col">
+                  <b>Rooms</b>
+                  <span className="pop-sub">Group calls</span>
+                </span>
+              </button>
+            )}
+          </div>
+        </>
+      )}
       <div className="bar-title">
         <ModeSwitch mode={mode} onChange={onMode} />
         <span className={`dot ${status}`} title={status} />

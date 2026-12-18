@@ -1,8 +1,9 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import sigil from '@urbit/sigil-js';
 
 import { type Contact, type Fragment, splitLinks } from './data';
 import { Embed, embedKind } from './embeds';
+import { linkPrefs } from './prefs';
 
 /** A ship's avatar: its picture, else its sigil, as Realm draws them. */
 export function Avatar({
@@ -64,17 +65,9 @@ export function Fragments({
           break;
         }
         parts.forEach((p, j) =>
-          p.link ? (
-            out.push(
-              <a key={`${i}-${j}`} href={p.link} target="_blank" rel="noreferrer">
-                {p.link}
-              </a>
-            ),
-            embedKind(p.link) &&
-              out.push(<Embed key={`${i}-${j}-embed`} url={p.link} onImage={onImage} />)
-          ) : (
-            out.push(<span key={`${i}-${j}`}>{p.text}</span>)
-          )
+          p.link
+            ? out.push(<RichLink key={`${i}-${j}`} url={p.link} onImage={onImage} keepLink />)
+            : out.push(<span key={`${i}-${j}`}>{p.text}</span>)
         );
         break;
       }
@@ -115,16 +108,7 @@ export function Fragments({
         );
         break;
       case 'link': {
-        const url = String(value);
-        const kind = embedKind(url);
-        // a picture link is the picture (as on the desktop); the rest keep their link
-        if (kind !== 'image')
-          out.push(
-            <a key={i} href={url} target="_blank" rel="noreferrer">
-              {url}
-            </a>
-          );
-        if (kind) out.push(<Embed key={`${i}-embed`} url={url} onImage={onImage} />);
+        out.push(<RichLink key={i} url={String(value)} onImage={onImage} />);
         break;
       }
       case 'image':
@@ -181,6 +165,12 @@ export function Icon({ name, size = 22 }: { name: string; size?: number }) {
     search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3',
     eye: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
     reply: 'M9 17l-5-5 5-5M4 12h11a5 5 0 0 1 5 5v2',
+    down: 'M6 9l6 6 6-6',
+    thread: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5',
+    user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+    share: 'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13',
+    users: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
+    leave: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
     phone:
       'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8.1 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.8 2z',
     clip: 'M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5',
@@ -210,5 +200,49 @@ export function Icon({ name, size = 22 }: { name: string; size?: number }) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
       <path d={paths[name]} />
     </svg>
+  );
+}
+
+/**
+ * A link, and its player or preview under it, as the settings have it:
+ * always, never, or once the link is held.
+ */
+function RichLink({
+  url,
+  onImage,
+  keepLink = false,
+}: {
+  url: string;
+  onImage?: (src: string) => void;
+  /** show the address even for a picture (it was typed as text) */
+  keepLink?: boolean;
+}) {
+  const kind = embedKind(url);
+  const prefs = linkPrefs();
+  const [held, setHeld] = useState(false);
+  const show = !!kind && (prefs.rich || held);
+  const holdable = !!kind && !prefs.rich && prefs.onHold;
+  return (
+    <>
+      {/* a picture link is the picture (as on the desktop); the rest keep their link */}
+      {(keepLink || kind !== 'image' || !show) && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className={holdable && !held ? 'holdable' : undefined}
+          onContextMenu={(e) => {
+            if (!holdable) return;
+            // the hold is for the preview, not the message's menu
+            e.preventDefault();
+            e.stopPropagation();
+            setHeld((h) => !h);
+          }}
+        >
+          {url}
+        </a>
+      )}
+      {show && <Embed url={url} onImage={onImage} />}
+    </>
   );
 }

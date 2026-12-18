@@ -67,12 +67,21 @@ export type Msg = {
   failed?: string;
   /** edited after it was sent */
   edited?: boolean;
+  /** for a reply: the post it answers */
+  parent?: string;
+  /** where the ship files it (its time key), for paging back */
+  key?: string;
+  /** replies in its thread (comments, on a note or gallery item), oldest first */
+  thread?: Msg[];
 };
 
 export type Contact = {
   nickname: string;
   avatar: string | null;
   color: string;
+  bio?: string;
+  status?: string;
+  cover?: string | null;
 };
 
 let our = '';
@@ -98,6 +107,9 @@ export async function loadContacts(): Promise<Record<string, Contact>> {
         nickname: value(c.nickname) ?? '',
         avatar: value(c.avatar) || null,
         color: normColor(value(c.color)),
+        bio: value(c.bio) || '',
+        status: value(c.status) || '',
+        cover: value(c.cover) || null,
       };
     }
     return out;
@@ -129,6 +141,9 @@ export async function loadInbox(): Promise<Convo[]> {
     lightGroups(),
     scry<Record<string, any>>('activity', '/v4/activity'),
   ]);
+  // nothing answered: the ship is out of reach, not empty
+  if (dms === null && clubs === null && activity === null)
+    throw new Error('unreachable');
   const out: Convo[] = [];
   const add = (c: Omit<Convo, 'source' | 'unread' | 'recency'>) => {
     const source = sourceOf(c.whom);
@@ -268,21 +283,41 @@ export const loadActivity = () =>
 
 const historyVersion = new Map<string, string>();
 
+/** One page of a conversation, oldest first, and where the page begins. */
+export type Page = {
+  msgs: Msg[];
+  oldest: string | null;
+  full: boolean;
+  /** the ship didn't answer */
+  failed?: boolean;
+};
+
 /** The newest [count] posts of a conversation, oldest first. */
 export async function loadHistory(path: string, count = 100): Promise<Msg[]> {
-  count = Math.max(1, Math.min(Math.round(count), 500));
+  return (await loadPage(path, `newest/${clampCount(count)}`)).msgs;
+}
+
+/** The newest page, with where it begins (to page back from). */
+export const loadNewest = (path: string, count = 100) =>
+  loadPage(path, `newest/${clampCount(count)}`, clampCount(count));
+
+/** The [count] posts before the one filed at [key]. */
+export const loadOlder = (path: string, key: string, count = 60) =>
+  loadPage(path, `older/${key}/${clampCount(count)}`, clampCount(count));
+
+const clampCount = (n: number) => Math.max(1, Math.min(Math.round(n), 500));
+
+async function loadPage(path: string, where: string, count = 0): Promise<Page> {
+  const empty: Page = { msgs: [], oldest: null, full: false };
   const whom = whomOfPath(path);
-  if (!whom) return [];
+  if (!whom) return empty;
   const isChannel = whom.kind === 'channel';
   const app = isChannel ? 'channels' : 'chat';
   const key = isChannel ? 'posts' : 'writs';
-  const where = 'newest';
   const tail = (v: string) => {
-    if (whom.kind === 'dm')
-      return `/${v}/dm/${whom.ship}/writs/${where}/${count}/heavy`;
-    if (whom.kind === 'club')
-      return `/${v}/club/${whom.id}/writs/${where}/${count}/heavy`;
-    return `/${v}/${whom.nest}/posts/${where}/${count}/post`;
+    if (whom.kind === 'dm') return `/${v}/dm/${whom.ship}/writs/${where}/heavy`;
+    if (whom.kind === 'club') return `/${v}/club/${whom.id}/writs/${where}/heavy`;
+    return `/${v}/${whom.nest}/posts/${where}/post`;
   };
   const known = historyVersion.get(key);
   const versions = known
@@ -296,20 +331,48 @@ export async function loadHistory(path: string, count = 100): Promise<Msg[]> {
     if (!posts || typeof posts !== 'object') continue;
     historyVersion.set(key, v);
     const msgs: Msg[] = [];
-    for (const post of Object.values<any>(posts)) {
-      const m = toMsg(post);
+    let oldest: string | null = null;
+    const entries = Object.entries<any>(posts);
+    for (const [k, post] of entries) {
+      if (!oldest || keyLess(k, oldest)) oldest = k;
+      const m = toMsg(post, k);
       if (m) msgs.push(m);
     }
     msgs.sort((a, b) => a.sent - b.sent);
-    return msgs;
+    return { msgs, oldest, full: count > 0 && entries.length >= count };
   }
-  return [];
+  return { ...empty, failed: true };
+}
+
+const keyLess = (a: string, b: string) => {
+  try {
+    return BigInt(undot(a)) < BigInt(undot(b));
+  } catch {
+    return a < b;
+  }
+};
+
+/** [older] put before [list], without the ones already there. */
+export function mergeOlder(list: Msg[], older: Msg[]) {
+  const have = new Set(list.map((m) => m.id));
+  return [...older.filter((m) => !have.has(m.id)), ...list];
+}
+
+/** A fresh newest page over what we have: newer copies win, older pages stay. */
+export function mergeNewest(list: Msg[], fresh: Msg[]) {
+  if (!fresh.length) return list;
+  const first = fresh[0].sent;
+  const ids = new Set(fresh.map((m) => m.id));
+  const keep = list.filter(
+    (m) => !ids.has(m.id) && (m.sent < first || m.pending || m.failed)
+  );
+  return [...keep, ...fresh].sort((a, b) => a.sent - b.sent);
 }
 
 const authorOf = (a: any): string =>
   sig(typeof a === 'string' ? a : a?.ship ?? '');
 
-export function toMsg(post: any): Msg | null {
+export function toMsg(post: any, key?: string): Msg | null {
   const seal = post?.seal;
   const e = post?.essay;
   if (!seal?.id || !e || post.type === 'tombstone') return null;
@@ -340,6 +403,43 @@ export function toMsg(post: any): Msg | null {
         ? (e.content ?? []).map((v: any) => storyToFragments([v]).fragments)
         : undefined,
     edited: !!(post.revision && post.revision !== '0'),
+    key,
+    thread: threadOf(seal.replies, undot(String(seal.id))),
+  };
+}
+
+/** A post's replies, as messages, oldest first. */
+function threadOf(replies: any, parent: string): Msg[] | undefined {
+  if (!replies || typeof replies !== 'object' || Array.isArray(replies))
+    return undefined;
+  const out: Msg[] = [];
+  for (const r of Object.values<any>(replies)) {
+    const m = toReply(r, parent);
+    if (m) out.push(m);
+  }
+  return out.sort((a, b) => a.sent - b.sent);
+}
+
+/** One reply ({seal, memo} or {seal, reply-essay}), or null for a deleted one. */
+export function toReply(r: any, parent: string): Msg | null {
+  const seal = r?.seal;
+  const memo = r?.memo ?? r?.['reply-essay'];
+  if (!seal?.id || !memo || r.type === 'tombstone') return null;
+  const { fragments, cite } = storyToFragments(memo.content);
+  const reacts: Record<string, string> = {};
+  for (const [who, x] of Object.entries<any>(seal.reacts ?? {})) {
+    if (typeof x === 'string') reacts[sig(who)] = x;
+  }
+  return {
+    id: undot(String(seal.id)),
+    author: authorOf(memo.author),
+    sent: Number(memo.sent ?? 0),
+    fragments,
+    cite,
+    reacts,
+    replies: 0,
+    edited: !!(r.revision && r.revision !== '0'),
+    parent,
   };
 }
 
@@ -347,7 +447,13 @@ export function toMsg(post: any): Msg | null {
 export function eventFor(
   app: string,
   data: any
-): { path: string; msg?: Msg; deleted?: string } | null {
+): {
+  path: string;
+  msg?: Msg;
+  deleted?: string;
+  /** a reply in a thread: added (msg) or deleted */
+  reply?: { parent: string; msg?: Msg; deleted?: string; meta?: any };
+} | null {
   if (app === 'chat') {
     const { whom: raw, id, response } = data ?? {};
     if (typeof raw !== 'string' || typeof id !== 'string' || !response)
@@ -361,6 +467,18 @@ export function eventFor(
       return msg ? { path, msg } : null;
     }
     if ('del' in response) return { path, deleted: undot(id) };
+    const r = response.reply;
+    if (r?.id && r.delta) {
+      const parent = undot(id);
+      const rid = undot(String(r.id));
+      const add = r.delta.add;
+      if (add) {
+        const msg = toReply({ seal: { id: r.id, reacts: {} }, ...add }, parent);
+        return { path, reply: { parent, msg: msg ?? undefined, meta: r.meta } };
+      }
+      if ('del' in r.delta)
+        return { path, reply: { parent, deleted: rid, meta: r.meta } };
+    }
     return { path };
   }
   if (app === 'channels') {
@@ -369,6 +487,18 @@ export function eventFor(
     if (!/^(chat|heap|diary)\//.test(nest ?? '') || !response) return null;
     const wrap = response.post;
     if (!wrap?.id) return { path: `nest:${nest}` };
+    const rr = wrap['r-post']?.reply;
+    if (rr?.id && rr['r-reply'] && 'set' in rr['r-reply']) {
+      const parent = undot(String(wrap.id));
+      const set = rr['r-reply'].set;
+      const msg = set ? toReply(set, parent) : null;
+      return {
+        path: `nest:${nest}`,
+        reply: msg
+          ? { parent, msg, meta: rr.meta }
+          : { parent, deleted: undot(String(rr.id)), meta: rr.meta },
+      };
+    }
     const set = wrap['r-post']?.set;
     if (set === null || set?.type === 'tombstone')
       return { path: `nest:${nest}`, deleted: undot(String(wrap.id)) };
@@ -497,7 +627,8 @@ export async function markRead(convo: Convo) {
       ? { dm: { club: w.id } }
       : { channel: { nest: w.nest, group: w.group } };
   await poke('activity', 'activity-action', {
-    read: { source, action: { all: { time: null, deep: false } } },
+    // deep: its threads too, which Realm has no unread marks of their own for
+    read: { source, action: { all: { time: null, deep: true } } },
   }).catch(() => undefined);
 }
 
@@ -582,9 +713,30 @@ function linesToFragments(text: string) {
     if (i) out.push({ content: { break: '' } });
     for (const part of splitLinks(line)) {
       if (part.link) out.push({ content: { link: part.link } });
-      else if (part.text) out.push({ content: { plain: part.text } });
+      else if (part.text) out.push(...mentionsIn(part.text));
     }
   });
+  return out;
+}
+
+/** Ships we know (contacts, chat members, picked from suggestions): ~them in text becomes a mention. */
+const knownShips = new Set<string>();
+export const knowShips = (ships: Iterable<string>) => {
+  for (const s of ships) knownShips.add(sig(s));
+};
+
+function mentionsIn(text: string) {
+  const out: { content: Record<string, string> }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/~[a-z]{3}(?:-?[a-z]{3})*(?:--[a-z]{3}(?:-[a-z]{3})*)?/g)) {
+    const at = m.index ?? 0;
+    const before = at ? text[at - 1] : ' ';
+    if (!knownShips.has(m[0]) || /[\w~]/.test(before)) continue;
+    if (at > last) out.push({ content: { plain: text.slice(last, at) } });
+    out.push({ content: { ship: m[0] } });
+    last = at + m[0].length;
+  }
+  if (last < text.length) out.push({ content: { plain: text.slice(last) } });
   return out;
 }
 
@@ -711,4 +863,164 @@ export async function createClub(ships: string[], title = ''): Promise<Convo> {
 export function shipName(s: string): string | null {
   const t = s.trim().toLowerCase().replace(/^~?/, '~');
   return /^~[a-z]{3}(-?[a-z]{3}){0,7}$/.test(t.replace(/--/g, '-')) ? t : null;
+}
+
+// ---------------------------------------------------------------
+// threads (and comments on notes and gallery items)
+
+/** Replies to [parent]. One JSON for both of Tlon's mark versions: each takes the keys it knows. */
+export async function sendReply(convo: Convo, parent: Msg, text: string) {
+  const whom = convo.whom;
+  const sent = Date.now();
+  const story = fragmentsToStory(linesToFragments(text) as any);
+  const memo = { content: story, author: our, sent };
+  if (whom.kind === 'channel') {
+    await pokeTlon('channels', 'channel-action', {
+      channel: {
+        nest: whom.nest,
+        action: {
+          post: {
+            reply: { id: dot(parent.id), action: { add: { ...memo, blob: null } } },
+          },
+        },
+      },
+    });
+  } else {
+    const reply = {
+      id: newWritId(our, sent),
+      meta: null,
+      delta: {
+        add: { memo, 'reply-essay': { ...memo, blob: null }, time: null },
+      },
+    };
+    if (whom.kind === 'dm')
+      await pokeTlon('chat', 'chat-dm-action', {
+        ship: whom.ship,
+        diff: { id: redotWrit(parent.id), delta: { reply } },
+      });
+    else
+      await pokeTlon('chat', 'chat-club-action', {
+        id: whom.id,
+        diff: {
+          uid: '0v4',
+          delta: { writ: { id: redotWrit(parent.id), delta: { reply } } },
+        },
+      });
+  }
+  return { author: our, sent, fragments: storyToFragments(story).fragments };
+}
+
+export async function deleteReply(convo: Convo, parent: Msg, reply: Msg) {
+  const whom = convo.whom;
+  if (whom.kind === 'channel')
+    return pokeTlon('channels', 'channel-action', {
+      channel: {
+        nest: whom.nest,
+        action: { post: { reply: { id: dot(parent.id), action: { del: dot(reply.id) } } } },
+      },
+    });
+  const r = { id: redotWrit(reply.id), meta: null, delta: { del: null } };
+  if (whom.kind === 'dm')
+    return pokeTlon('chat', 'chat-dm-action', {
+      ship: whom.ship,
+      diff: { id: redotWrit(parent.id), delta: { reply: r } },
+    });
+  return pokeTlon('chat', 'chat-club-action', {
+    id: whom.id,
+    diff: { uid: '0v4', delta: { writ: { id: redotWrit(parent.id), delta: { reply: r } } } },
+  });
+}
+
+// ---------------------------------------------------------------
+// profiles
+
+export type ProfileEdit = {
+  nickname?: string;
+  bio?: string;
+  status?: string;
+  avatar?: string | null;
+  cover?: string | null;
+  color?: string;
+};
+
+/** Changes our own profile (%contacts), as Tlon's profile editor does. */
+export async function setProfile(p: ProfileEdit) {
+  const self: Record<string, any> = {};
+  const text = (v: string) => (v ? { type: 'text', value: v } : null);
+  const look = (v: string | null) => (v ? { type: 'look', value: v } : null);
+  if (p.nickname !== undefined) self.nickname = text(p.nickname);
+  if (p.bio !== undefined) self.bio = text(p.bio);
+  if (p.status !== undefined) self.status = text(p.status);
+  if (p.avatar !== undefined) self.avatar = look(p.avatar);
+  if (p.cover !== undefined) self.cover = look(p.cover);
+  if (p.color !== undefined) self.color = { type: 'tint', value: tint(p.color) };
+  await poke('contacts', 'contact-action-1', { self });
+}
+
+/** #4e9efd as %contacts has a tint: @ux without its 0x, dotted (4e.9efd). */
+function tint(hex: string) {
+  const n = parseInt(hex.replace(/^#/, ''), 16) || 0;
+  let h = n.toString(16);
+  const groups: string[] = [];
+  while (h.length > 4) {
+    groups.unshift(h.slice(-4));
+    h = h.slice(0, -4);
+  }
+  groups.unshift(h);
+  return groups.join('.');
+}
+
+// ---------------------------------------------------------------
+// groups: invitations, joining, leaving
+
+export type GroupInvite = {
+  flag: string;
+  title: string;
+  image?: string;
+  from: string;
+  /** joining now (Tlon's own progress), or failed */
+  progress?: string;
+};
+
+/** Invitations to groups we're not in, from %groups' foreigns. */
+export async function loadInvites(): Promise<GroupInvite[]> {
+  for (const p of ['/v2/foreigns', '/v1/foreigns']) {
+    const all = await scry<Record<string, any>>('groups', p);
+    if (!all || typeof all !== 'object') continue;
+    const out: GroupInvite[] = [];
+    for (const [flag, f] of Object.entries<any>(all)) {
+      const invites: any[] = Array.isArray(f?.invites) ? f.invites : [];
+      const valid = invites.filter((i) => i && i.valid !== false);
+      const progress = typeof f?.progress === 'string' ? f.progress : undefined;
+      if (!valid.length || progress === 'done') continue;
+      const meta = f?.preview?.meta ?? valid[0]?.preview?.meta ?? {};
+      out.push({
+        flag,
+        title: meta.title || flag,
+        image: meta.image || undefined,
+        from: sig(String(valid[0].from ?? valid[0].ship ?? flag.split('/')[0])),
+        progress,
+      });
+    }
+    return out;
+  }
+  return [];
+}
+
+export const joinGroup = (flag: string) =>
+  poke('groups', 'group-join', { flag, 'join-all': true });
+
+export const declineInvite = (flag: string) =>
+  poke('groups', 'invite-decline', flag);
+
+export const leaveGroup = (flag: string) => poke('groups', 'group-leave', flag);
+
+/** A group's members, for mentions. */
+export async function loadMembers(flag: string): Promise<string[]> {
+  for (const p of [`/v2/groups/${flag}`, `/v1/groups/${flag}`, `/groups/${flag}`]) {
+    const g = await scry<any>('groups', p);
+    const seats = g?.seats ?? g?.fleet;
+    if (seats && typeof seats === 'object') return Object.keys(seats).map(sig);
+  }
+  return [];
 }

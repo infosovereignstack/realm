@@ -133,6 +133,7 @@ public class ShipService extends Service implements ShipClient.Listener {
     /** What the user calls [ship] (its nickname), when the service knows. */
     static String nameOf(String ship) {
         ShipService s = instance;
+        if (ship.startsWith("room:")) return ship.substring(5);
         return s == null ? ship : s.name(ship);
     }
 
@@ -269,7 +270,7 @@ public class ShipService extends Service implements ShipClient.Listener {
         String text;
         if (inCallWith != null) status = "call";
         switch (status) {
-            case "call": text = "On a call with " + name(inCallWith); break;
+            case "call": text = inCallWith.startsWith("room:") ? "In " + name(inCallWith) : "On a call with " + name(inCallWith); break;
             case "connected": text = "Connected to " + ship; break;
             case "connecting": text = "Connecting to " + ship + "…"; break;
             default: text = "Waiting to reach " + ship;
@@ -344,6 +345,12 @@ public class ShipService extends Service implements ShipClient.Listener {
         String chat;
         String title;
         String author = null;
+        QuickReply.Target target = new QuickReply.Target();
+        JSONObject parent = e.optJSONObject("parent");
+        if (parent != null && kind.endsWith("reply")) {
+            target.parentId = parent.optString("id", null);
+            target.parentTime = parent.optString("time", null);
+        }
         JSONObject key = e.optJSONObject("key");
         if (key != null) {
             String id = key.optString("id");
@@ -356,13 +363,15 @@ public class ShipService extends Service implements ShipClient.Listener {
                 String ship = sig(whom.optString("ship"));
                 chat = "/dm/" + ship;
                 title = name(ship);
+                target.ship = ship;
             } else {
                 String club = whom.optString("club");
                 chat = "/club/" + club;
                 title = "Group chat";
+                target.club = club;
             }
             if (kind.equals("dm-invite")) {
-                post(chat, title, "wants to chat", null);
+                post(chat, title, "wants to chat", null, null);
                 return;
             }
         } else if (kind.equals("post") || kind.equals("reply")) {
@@ -370,12 +379,16 @@ public class ShipService extends Service implements ShipClient.Listener {
             String group = e.optString("group");
             // a chat, gallery or notebook: Realm opens each of them
             chat = "/spaces/" + group + "/chats/" + nest;
+            target.nest = nest;
+            target.group = group;
+            // in a channel, only a thread needs the parent's time
+            target.parentId = null;
             String ch = channelTitles.get(nest);
             String gr = groupTitles.get(group);
             title = ch != null ? (gr != null ? ch + " · " + gr : ch) : (gr != null ? gr : group);
         } else if (kind.equals("group-invite")) {
             String group = e.optString("group");
-            post(null, "Group invite", name(sig(e.optString("ship"))) + " invited you to " + group, null);
+            post(null, "Group invite", name(sig(e.optString("ship"))) + " invited you to " + group, null, null);
             return;
         } else {
             return;
@@ -384,10 +397,12 @@ public class ShipService extends Service implements ShipClient.Listener {
         String body = storyText(e.optJSONArray("content"));
         if (kind.endsWith("reply")) body = "↳ " + body;
         String who = author != null ? name(author) : null;
-        post(chat, title, body, who != null && !who.equals(title) ? who : null);
+        target.chat = chat;
+        if (!kind.endsWith("reply")) target.parentTime = null;
+        post(chat, title, body, who != null && !who.equals(title) ? who : null, target);
     }
 
-    private void post(String chat, String title, String body, String who) {
+    private void post(String chat, String title, String body, String who, QuickReply.Target target) {
         String text = who != null ? who + ": " + body : body;
         NotificationCompat.Builder b = new NotificationCompat.Builder(this, CH_MESSAGES)
                 .setSmallIcon(R.drawable.ic_stat_realm)
@@ -400,8 +415,9 @@ public class ShipService extends Service implements ShipClient.Listener {
                 .setColor(0xFF4E9EFD)
                 .setContentIntent(openIntent(chat));
         if (chat != null) b.setGroup(chat);
+        int id = chat == null ? (int) (System.currentTimeMillis() & 0x7fffffff) : chat.hashCode();
+        QuickReply.addActions(this, b, target, id);
         try {
-            int id = chat == null ? (int) (System.currentTimeMillis() & 0x7fffffff) : chat.hashCode();
             NotificationManagerCompat.from(this).notify(chat, id, b.build());
         } catch (SecurityException e) {
             Log.w(TAG, "notifications not allowed", e);
@@ -552,6 +568,8 @@ public class ShipService extends Service implements ShipClient.Listener {
     }
 
     private String name(String ship) {
+        // a room (rooms.ts) goes by its title
+        if (ship.startsWith("room:")) return ship.substring(5);
         String n = nicknames.get(ship);
         return n != null && !n.isEmpty() ? n : ship;
     }

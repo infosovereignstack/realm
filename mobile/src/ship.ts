@@ -48,6 +48,22 @@ interface ShipPlugin {
     contentType: string;
     ext: string;
   }): Promise<{ url: string }>;
+  /** party lines (rooms.ts): Galène's client from the ship, the call server's status, its websocket */
+  trunkProtocol(): Promise<{ js: string }>;
+  sfuStatus(o: { location: string }): Promise<{ json: string }>;
+  wsOpen(o: { id: string; url: string }): Promise<void>;
+  wsSend(o: { id: string; text: string }): Promise<void>;
+  wsClose(o: { id: string; code?: number; reason?: string }): Promise<void>;
+  addListener(
+    event: 'ws',
+    fn: (e: { id: string; type: string; data?: string; code?: number; reason?: string; message?: string }) => void
+  ): Promise<PluginListenerHandle>;
+  /** the quick-start cache, in files (cache.ts) */
+  cacheRead(o: { key: string }): Promise<{ value?: string }>;
+  cacheWrite(o: { key: string; value: string | null }): Promise<void>;
+  /** a file another app shared (Shared.java), uploaded to the ship's storage */
+  uploadShared(o: { id: string }): Promise<{ url: string }>;
+  addListener(event: 'share', fn: (e: SharedItems) => void): Promise<PluginListenerHandle>;
   takeCall(o: {
     id: string;
   }): Promise<{
@@ -131,6 +147,20 @@ export type NotificationState = {
   unrestricted: boolean;
   manufacturer: string;
 };
+
+/** What another app shared to Realm. */
+export type SharedFile = {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  width?: number;
+  height?: number;
+  /** a small picture, for images */
+  preview?: string;
+  error?: string;
+};
+export type SharedItems = { text: string; files: SharedFile[] };
 
 export const Ship = registerPlugin<ShipPlugin>('Ship');
 

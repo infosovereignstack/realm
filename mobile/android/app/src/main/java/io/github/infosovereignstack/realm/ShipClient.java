@@ -230,6 +230,27 @@ public class ShipClient {
         return null;
     }
 
+    /** GET a file the ship serves (with our login), as text; null if it hasn't one. */
+    public String getText(String path) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = open("GET", path);
+            int st = c.getResponseCode();
+            if ((st == 401 || st == 403) && attempt == 0) {
+                c.disconnect();
+                relogin();
+                continue;
+            }
+            if (st >= 400) {
+                c.disconnect();
+                return null;
+            }
+            String body = readAll(c.getInputStream());
+            c.disconnect();
+            return body;
+        }
+        return null;
+    }
+
     /** Sends channel actions, making the channel if it isn't there yet. */
     private void put(JSONArray actions) throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {

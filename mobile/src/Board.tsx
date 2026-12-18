@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   type Attachment,
@@ -16,6 +16,9 @@ import {
 import { Avatar, Fragments, Icon, fragmentsText, nameOf } from './components';
 import { uploadFile } from './uploads';
 import { embedKind, youtubeOf } from './embeds';
+import { Thread } from './Thread';
+import { linkPrefs } from './prefs';
+import { onBack as onBackKey } from './back';
 
 /**
  * A group's gallery (%heap) or notebook (%diary): the posts as a grid of
@@ -29,11 +32,17 @@ export function Board({
   loading,
   onBack,
   onChange,
+  members = [],
+  canLoadOlder = false,
+  onLoadOlder,
 }: {
   convo: Convo;
   msgs: Msg[];
   contacts: Record<string, Contact>;
   loading: boolean;
+  members?: string[];
+  canLoadOlder?: boolean;
+  onLoadOlder?: () => Promise<void>;
   onBack: () => void;
   onChange: (fn: (list: Msg[]) => Msg[]) => void;
 }) {
@@ -43,6 +52,29 @@ export function Board({
   const [writing, setWriting] = useState<{ edit?: Msg } | null>(null);
   const [viewer, setViewer] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [comments, setComments] = useState(false);
+  const [olderBusy, setOlderBusy] = useState(false);
+  // Android's back steps out of comments, a form, or the open post, before the board
+  useEffect(
+    () =>
+      comments
+        ? onBackKey(() => setComments(false))
+        : writing
+        ? onBackKey(() => setWriting(null))
+        : openId
+        ? onBackKey(() => setOpenId(null))
+        : undefined,
+    [comments, !!writing, openId]
+  );
+  const more = async () => {
+    if (!onLoadOlder || olderBusy) return;
+    setOlderBusy(true);
+    try {
+      await onLoadOlder();
+    } finally {
+      setOlderBusy(false);
+    }
+  };
   const posts = useMemo(() => [...msgs].sort((a, b) => b.sent - a.sent), [msgs]);
   const open = openId ? msgs.find((m) => m.id === openId) ?? null : null;
 
@@ -72,6 +104,29 @@ export function Board({
             onChange((list) => list.map((m) => (m.id === id ? { ...m, ...changed } : m)));
           }
           setWriting(null);
+        }}
+      />
+    );
+  }
+
+  if (open && comments) {
+    return (
+      <Thread
+        convo={convo}
+        parent={open}
+        contacts={contacts}
+        members={members}
+        title="Comments"
+        onBack={() => setComments(false)}
+        onReplies={(fn) => {
+          const id = open.id;
+          onChange((list) =>
+            list.map((m) => {
+              if (m.id !== id) return m;
+              const thread = fn(m.thread ?? []);
+              return { ...m, thread, replies: thread.filter((r) => !r.failed).length };
+            })
+          );
         }}
       />
     );
@@ -133,11 +188,12 @@ export function Board({
               <Fragments fragments={open.fragments} contacts={contacts} onImage={setViewer} />
             )}
           </div>
-          {open.replies > 0 && (
-            <div className="thread-note">
-              {open.replies} {open.replies === 1 ? 'comment' : 'comments'} (open the group in Tlon to read them)
-            </div>
-          )}
+          <button className="comments-btn" onClick={() => setComments(true)}>
+            <Icon name="thread" size={18} />
+            {open.replies > 0
+              ? `${open.replies} ${open.replies === 1 ? 'comment' : 'comments'}`
+              : 'Comment'}
+          </button>
         </div>
         {viewer && (
           <div className="viewer" onClick={() => setViewer(null)}>
@@ -195,6 +251,11 @@ export function Board({
             </button>
           )
         )}
+        {canLoadOlder && posts.length > 0 && (
+          <button className="older-btn" onClick={more} disabled={olderBusy}>
+            {olderBusy ? <span className="spinner dark" /> : 'Show older'}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -207,12 +268,12 @@ function GalleryCell({ m, onClick }: { m: Msg; onClick: () => void }) {
     <button className="cell" onClick={onClick}>
       {image ? (
         <img src={image} alt="" loading="lazy" />
-      ) : link && youtubeOf(link) ? (
+      ) : link && youtubeOf(link) && linkPrefs().rich ? (
         <>
           <img src={`https://i.ytimg.com/vi/${youtubeOf(link)!.id}/mqdefault.jpg`} alt="" loading="lazy" />
           <span className="cell-play" />
         </>
-      ) : link && embedKind(link) === 'image' ? (
+      ) : link && embedKind(link) === 'image' && linkPrefs().rich ? (
         <img src={link} alt="" loading="lazy" />
       ) : link ? (
         <span className="cell-link">

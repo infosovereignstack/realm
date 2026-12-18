@@ -1,4 +1,5 @@
 import { Ship } from './ship';
+import { keepPrefs } from './prefs';
 
 /** System follows Android's dark-mode setting; light and dark stay put. */
 export type Theme = 'system' | 'light' | 'dark';
@@ -23,6 +24,7 @@ function apply() {
 export function setTheme(t: Theme) {
   if (t === 'system') localStorage.removeItem(KEY);
   else localStorage.setItem(KEY, t);
+  keepPrefs();
   apply();
 }
 

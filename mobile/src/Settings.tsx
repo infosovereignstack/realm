@@ -7,6 +7,7 @@ import {
   Ship,
 } from './ship';
 import { type Theme, getTheme, setTheme } from './theme';
+import { type LinkPrefs, linkPrefs, setLinkPrefs } from './prefs';
 import { type Contact, getOur } from './data';
 import { Avatar, Icon } from './components';
 
@@ -125,6 +126,8 @@ export function Settings({
           </p>
         </div>
 
+        <Links />
+
         <Updates />
 
         <button
@@ -141,6 +144,43 @@ export function Settings({
           Submit a complaint
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Players and previews under links, or not (they load from YouTube, Spotify and the like). */
+function Links() {
+  const [p, setP] = useState(linkPrefs);
+  const save = (x: Partial<LinkPrefs>) => setP(setLinkPrefs(x));
+  return (
+    <div className="card">
+      <div className="card-title">Links</div>
+      <label className="step toggle">
+        <span className="step-label">
+          Rich links
+          <span className="step-sub">
+            Players and previews under links (YouTube, Spotify, pictures).
+            They load from those sites.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={p.rich}
+          onChange={(e) => save({ rich: e.target.checked })}
+        />
+      </label>
+      <label className={`step toggle ${p.rich ? 'off' : ''}`}>
+        <span className="step-label">
+          Load on long press
+          <span className="step-sub">Hold a link to show its preview</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={p.onHold}
+          disabled={p.rich}
+          onChange={(e) => save({ onHold: e.target.checked })}
+        />
+      </label>
     </div>
   );
 }

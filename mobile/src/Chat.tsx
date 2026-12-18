@@ -13,7 +13,10 @@ import {
   react,
   send,
 } from './data';
-import { Ship } from './ship';
+import { type SharedItems, Ship } from './ship';
+import { onBack as onBackKey } from './back';
+import { Thread } from './Thread';
+import { Mentions, pickMention } from './Mentions';
 import { ConvoAvatar, titleOf } from './Inbox';
 import {
   Avatar,
@@ -51,11 +54,25 @@ export function Chat({
   onChange,
   onAccepted,
   onCall,
+  members = [],
+  canLoadOlder = false,
+  onLoadOlder,
+  onProfile,
+  draft,
 }: {
   convo: Convo;
   msgs: Msg[];
   contacts: Record<string, Contact>;
   loading: boolean;
+  /** who can be mentioned here */
+  members?: string[];
+  /** there's more before the oldest message shown */
+  canLoadOlder?: boolean;
+  onLoadOlder?: () => Promise<void>;
+  /** show a ship's profile */
+  onProfile?: (ship: string) => void;
+  /** shared from another app: put in the composer, ready to send */
+  draft?: SharedItems | null;
   /** what was unread when the chat opened: the line goes above it */
   unread: { count: number; from: string | null } | null;
   onBack: () => void;
@@ -68,6 +85,15 @@ export function Chat({
 }) {
   const our = getOur();
   const [text, setText] = useState('');
+  const [caret, setCaret] = useState(0);
+  const [threadOf, setThreadOf] = useState<string | null>(null);
+  const [olderBusy, setOlderBusy] = useState(false);
+  /** scrolled away from the newest: the small jump button shows, with a dot for new ones */
+  const [away, setAway] = useState(false);
+  const [newBelow, setNewBelow] = useState(false);
+  /** where the log was, while older messages go in above */
+  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const lastId = useRef<string | null>(null);
   const [replyTo, setReplyTo] = useState<Msg | null>(null);
   const [menu, setMenu] = useState<Msg | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Msg | null>(null);
@@ -94,6 +120,35 @@ export function Chat({
     divider.current = firstUnread(msgs, unread, our);
   const placed = useRef(false);
 
+  // something shared to Realm: its text in the box, its files uploading
+  useEffect(() => {
+    if (!draft) return;
+    if (draft.text) setText(draft.text);
+    for (const f of draft.files) {
+      const key = `share-${f.id}-${Date.now()}`;
+      const image = f.type.startsWith('image/');
+      setFiles((fs) => [
+        ...fs,
+        { key, name: f.name, preview: f.preview ?? null, image, error: f.error },
+      ]);
+      if (f.error) continue;
+      Ship.uploadShared({ id: f.id })
+        .then(({ url }) =>
+          setFiles((fs) =>
+            fs.map((x) => (x.key === key ? { ...x, url, width: f.width, height: f.height } : x))
+          )
+        )
+        .catch((e: any) => {
+          setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, error: 'Not uploaded' } : x)));
+          setError(
+            e?.code === 'no-storage'
+              ? 'To send files, set up S3 storage for your ship in Tlon’s settings (Storage).'
+              : e?.message || 'The upload failed.'
+          );
+        });
+    }
+  }, [draft]);
+
   const toBottom = () => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -102,6 +157,19 @@ export function Chat({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el) return;
+    // a newer message arrived while scrolled up: mark the jump button
+    const newest = msgs[msgs.length - 1];
+    if (newest && lastId.current && newest.id !== lastId.current) {
+      if (!atBottom.current && newest.author !== our) setNewBelow(true);
+    }
+    lastId.current = newest?.id ?? null;
+    // older messages went in above: keep what was on screen where it was
+    if (anchor.current) {
+      const a = anchor.current;
+      anchor.current = null;
+      el.scrollTop = a.top + (el.scrollHeight - a.height);
+      return;
+    }
     if (!placed.current && divider.current !== undefined) {
       placed.current = true;
       // with unread messages: open at the first one, a little of what came before above it
@@ -114,7 +182,42 @@ export function Chat({
       }
     }
     if (atBottom.current) toBottom();
-  }, [msgs.length, loading]);
+  }, [msgs.length, msgs[0]?.id, msgs[msgs.length - 1]?.id, loading]);
+
+  const loadOlder = async () => {
+    const el = listRef.current;
+    if (!el || !onLoadOlder || olderBusy || !canLoadOlder) return;
+    setOlderBusy(true);
+    anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    try {
+      await onLoadOlder();
+    } finally {
+      setOlderBusy(false);
+      // nothing came: don't leave the anchor for the next change
+      requestAnimationFrame(() => {
+        anchor.current = null;
+      });
+    }
+  };
+
+  // a thread, a menu or a picture open: back closes it first
+  useEffect(() => (threadOf ? onBackKey(() => setThreadOf(null)) : undefined), [threadOf]);
+  useEffect(() => (menu ? onBackKey(() => setMenu(null)) : undefined), [menu]);
+  useEffect(
+    () => (confirmDelete ? onBackKey(() => setConfirmDelete(null)) : undefined),
+    [confirmDelete]
+  );
+  useEffect(() => (viewer ? onBackKey(() => setViewer(null)) : undefined), [viewer]);
+
+  const jump = () => {
+    const el = listRef.current;
+    if (!el) return;
+    atBottom.current = true;
+    setNewBelow(false);
+    setAway(false);
+    // instant: a smooth scroll reads as 'scrolled up' midway and stops following new ones
+    el.scrollTop = el.scrollHeight;
+  };
 
   // pictures and previews load after the messages, growing the log: stay at the bottom
   useEffect(() => {
@@ -327,8 +430,22 @@ export function Chat({
         <button className="icon-btn" aria-label="Back" onClick={onBack}>
           <Icon name="back" size={24} />
         </button>
-        <ConvoAvatar c={convo} contacts={contacts} size={32} />
-        <div className="bar-title col">
+        <button
+          className="sigil-btn"
+          aria-label="Profile"
+          disabled={convo.whom.kind !== 'dm'}
+          onClick={() =>
+            convo.whom.kind === 'dm' && onProfile?.(convo.whom.ship)
+          }
+        >
+          <ConvoAvatar c={convo} contacts={contacts} size={32} />
+        </button>
+        <div
+          className="bar-title col"
+          onClick={() =>
+            convo.whom.kind === 'dm' && onProfile?.(convo.whom.ship)
+          }
+        >
           <span className="ellipsis">{titleOf(convo, contacts)}</span>
           {convo.subtitle && (
             <span className="bar-sub ellipsis">{convo.subtitle}</span>
@@ -359,11 +476,20 @@ export function Chat({
         ref={listRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          atBottom.current =
-            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+          atBottom.current = gap < 80;
+          const far = gap > el.clientHeight * 0.75;
+          if (far !== away) setAway(far);
+          if (atBottom.current && newBelow) setNewBelow(false);
+          if (el.scrollTop < 400 && placed.current) loadOlder();
         }}
       >
         <div className="log-inner" ref={innerRef}>
+        {(olderBusy || (canLoadOlder && msgs.length > 0)) && (
+          <div className="older">
+            {olderBusy ? <span className="spinner dark" /> : null}
+          </div>
+        )}
         {loading && !msgs.length && (
           <div className="empty">
             <span className="spinner dark" />
@@ -410,7 +536,10 @@ export function Chat({
                 className={`msg ${mine ? 'mine' : ''} ${first ? 'first' : ''}`}
               >
                 {!mine && group && (
-                  <div className="msg-avatar">
+                  <div
+                    className="msg-avatar"
+                    onClick={() => first && onProfile?.(m.author)}
+                  >
                     {first && (
                       <Avatar
                         ship={m.author}
@@ -492,16 +621,28 @@ export function Chat({
                     </div>
                   )}
                   {m.replies > 0 && (
-                    <div className="thread-note">
-                      {m.replies} {m.replies === 1 ? 'reply' : 'replies'} in
-                      thread
-                    </div>
+                    <button
+                      className="thread-note"
+                      onClick={() => setThreadOf(m.id)}
+                    >
+                      {m.replies} {m.replies === 1 ? 'reply' : 'replies'} ›
+                    </button>
                   )}
                 </div>
               </div>
             </div>
           );
         })}
+        </div>
+        <div className="jump-wrap">
+          <button
+            className={`jump ${away || newBelow ? 'shown' : ''} ${newBelow ? 'new' : ''}`}
+            aria-label="Jump to the newest message"
+            tabIndex={away || newBelow ? 0 : -1}
+            onClick={jump}
+          >
+            <Icon name="down" size={18} />
+          </button>
         </div>
       </div>
 
@@ -558,6 +699,22 @@ export function Chat({
               </button>
             </div>
           )}
+          <Mentions
+            text={text}
+            caret={caret}
+            members={members}
+            contacts={contacts}
+            our={our}
+            onPick={(s) => {
+              const n = pickMention(text, caret, s);
+              setText(n.text);
+              setCaret(n.caret);
+              setTimeout(() => {
+                inputRef.current?.focus();
+                inputRef.current?.setSelectionRange(n.caret, n.caret);
+              }, 0);
+            }}
+          />
           {files.length > 0 && (
             <div className="attachments">
               {files.map((f) => (
@@ -613,8 +770,10 @@ export function Chat({
               rows={1}
               placeholder="Message"
               value={text}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
               onChange={(e) => {
                 setText(e.target.value);
+                setCaret(e.target.selectionStart ?? e.target.value.length);
                 e.target.style.height = 'auto';
                 e.target.style.height = `${Math.min(
                   e.target.scrollHeight,
@@ -690,6 +849,17 @@ export function Chat({
               <Icon name="reply" size={18} /> Reply
             </button>
             )}
+            {!menu.pending && (
+              <button
+                className="sheet-item"
+                onClick={() => {
+                  setThreadOf(menu.id);
+                  setMenu(null);
+                }}
+              >
+                <Icon name="thread" size={18} /> Reply in thread
+              </button>
+            )}
             <button
               className="sheet-item"
               onClick={() => {
@@ -762,6 +932,27 @@ export function Chat({
         <div className="viewer" onClick={() => setViewer(null)}>
           <img src={viewer} alt="" />
         </div>
+      )}
+
+      {threadOf && byId.get(threadOf) && (
+        <Thread
+          convo={convo}
+          parent={byId.get(threadOf)!}
+          contacts={contacts}
+          members={members}
+          title="Thread"
+          onBack={() => setThreadOf(null)}
+          onReplies={(fn) => {
+            const id = threadOf;
+            onChange((list) =>
+              list.map((m) => {
+                if (m.id !== id) return m;
+                const thread = fn(m.thread ?? []);
+                return { ...m, thread, replies: thread.filter((r) => !r.failed).length };
+              })
+            );
+          }}
+        />
       )}
     </div>
   );

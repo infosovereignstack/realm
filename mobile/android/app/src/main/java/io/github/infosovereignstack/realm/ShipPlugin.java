@@ -64,6 +64,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         launchCall = start.getStringExtra("call");
         launchAnswer = start.getBooleanExtra("answer", false);
         launchUpdate = start.getBooleanExtra("update", false);
+        takeShare(start);
         if (client.isLoggedIn()) ShipService.start(getContext());
         // registered now, while the activity is being made, as Android requires
         filePicker = getActivity().registerForActivityResult(
@@ -181,6 +182,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
+        takeShare(intent);
         String call = intent.getStringExtra("call");
         if (call != null) {
             JSObject o = new JSObject();
@@ -213,6 +215,194 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     // attachments
 
     /** Uploads a file (base64) to the ship's S3 storage; resolves with its URL. */
+    @PluginMethod
+    public void uploadShared(PluginCall call) {
+        String id = call.getString("id", "");
+        io.execute(() -> {
+            try {
+                JSObject o = new JSObject();
+                o.put("url", Shared.upload(getContext(), client, id));
+                call.resolve(o);
+            } catch (S3Upload.NoStorage e) {
+                call.reject(e.getMessage(), "no-storage");
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "upload failed" : e.getMessage());
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // party lines (rooms.ts): Galène's client from the ship, the call
+    // server's status, and its websocket (NativeSocket: no page origin)
+
+    private final java.util.Map<String, NativeSocket> sockets = new java.util.concurrent.ConcurrentHashMap<>();
+    /** one thread: frames go out in the order the page sent them */
+    private final ExecutorService wsOut = Executors.newSingleThreadExecutor();
+
+    @PluginMethod
+    public void trunkProtocol(PluginCall call) {
+        io.execute(() -> {
+            try {
+                String js = client.getText("/apps/trunk/protocol.js");
+                if (js == null) {
+                    call.reject("no protocol.js", "missing");
+                    return;
+                }
+                JSObject o = new JSObject();
+                o.put("js", js);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "unreachable" : e.getMessage());
+            }
+        });
+    }
+
+    /** GET <location>/.status from the call server (no cookie, no page origin). */
+    @PluginMethod
+    public void sfuStatus(PluginCall call) {
+        String location = call.getString("location", "");
+        io.execute(() -> {
+            try {
+                String base = location.endsWith("/") ? location : location + "/";
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(base + ".status").openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(15000);
+                int st = c.getResponseCode();
+                if (st >= 400) {
+                    c.disconnect();
+                    call.reject("the call server answered " + st);
+                    return;
+                }
+                java.io.InputStream in = c.getInputStream();
+                java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+                c.disconnect();
+                JSObject o = new JSObject();
+                o.put("json", b.toString("UTF-8"));
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "unreachable" : e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void wsOpen(PluginCall call) {
+        String id = call.getString("id", "");
+        String url = call.getString("url", "");
+        NativeSocket sock = new NativeSocket(url, new NativeSocket.Events() {
+            void emit(String type, JSObject o) {
+                o.put("id", id);
+                o.put("type", type);
+                notifyListeners("ws", o);
+            }
+            public void onOpen() { emit("open", new JSObject()); }
+            public void onMessage(String text) {
+                JSObject o = new JSObject();
+                o.put("data", text);
+                emit("message", o);
+            }
+            public void onClose(int code, String reason) {
+                sockets.remove(id);
+                JSObject o = new JSObject();
+                o.put("code", code);
+                o.put("reason", reason);
+                emit("close", o);
+            }
+            public void onError(String message) {
+                JSObject o = new JSObject();
+                o.put("message", message);
+                emit("error", o);
+            }
+        });
+        sockets.put(id, sock);
+        sock.connect();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void wsSend(PluginCall call) {
+        NativeSocket sock = sockets.get(call.getString("id", ""));
+        String text = call.getString("text", "");
+        if (sock == null) {
+            call.reject("closed");
+            return;
+        }
+        wsOut.execute(() -> {
+            try {
+                sock.send(text);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "send failed" : e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void wsClose(PluginCall call) {
+        NativeSocket sock = sockets.remove(call.getString("id", ""));
+        int code = call.getInt("code", 1000);
+        String reason = call.getString("reason", "");
+        if (sock != null) wsOut.execute(() -> sock.close(code, reason));
+        call.resolve();
+    }
+
+    // ---------------------------------------------------------------
+    // the quick-start cache (cache.ts): files, which survive being killed (localStorage may not)
+
+    private java.io.File cacheFile(String key) {
+        java.io.File dir = new java.io.File(getContext().getFilesDir(), "realm-cache");
+        dir.mkdirs();
+        return new java.io.File(dir, key.replaceAll("[^A-Za-z0-9._-]", "_") + ".json");
+    }
+
+    @PluginMethod
+    public void cacheRead(PluginCall call) {
+        String key = call.getString("key", "");
+        io.execute(() -> {
+            JSObject o = new JSObject();
+            try {
+                java.io.File f = cacheFile(key);
+                if (f.exists()) o.put("value", new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8"));
+            } catch (Exception e) {
+                // no cache, then
+            }
+            call.resolve(o);
+        });
+    }
+
+    @PluginMethod
+    public void cacheWrite(PluginCall call) {
+        String key = call.getString("key", "");
+        String value = call.getString("value");
+        io.execute(() -> {
+            try {
+                java.io.File f = cacheFile(key);
+                if (value == null) {
+                    f.delete();
+                } else {
+                    java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+                    java.nio.file.Files.write(tmp.toPath(), value.getBytes("UTF-8"));
+                    tmp.renameTo(f);
+                }
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("cache write failed");
+            }
+        });
+    }
+
+    /** Something shared to Realm from another app: copied in off the main thread, then to the page (kept till it listens). */
+    private void takeShare(Intent intent) {
+        if (!Shared.isShare(intent)) return;
+        android.content.Context ctx = getContext();
+        io.execute(() -> notifyListeners("share", Shared.read(ctx, intent), true));
+        // handled: a later recreation of the activity shouldn't share it again
+        intent.setAction(Intent.ACTION_MAIN);
+    }
+
     @PluginMethod
     public void upload(PluginCall call) {
         String data = call.getString("data", "");

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 
-import { type NotificationState, Ship, watch } from './ship';
+import { type NotificationState, type SharedItems, Ship, watch } from './ship';
+import { SharePicker } from './SharePicker';
 import {
   type Contact,
   type Convo,
@@ -15,9 +16,25 @@ import {
   loadContacts,
   loadHistory,
   loadInbox,
+  loadMembers,
+  loadInvites,
+  joinGroup,
+  declineInvite,
+  leaveGroup,
+  type GroupInvite,
+  loadNewest,
+  loadOlder,
+  knowShips,
   markRead,
+  mergeNewest,
+  mergeOlder,
   setOur,
 } from './data';
+import { backOverlay, onBack as onBackKey } from './back';
+import { Profile } from './Profile';
+import { RoomBar, RoomView, RoomsList } from './Rooms';
+import { type RoomsState, discover, initRooms, onRooms, roomsState } from './lines';
+import { cachedInbox, cachedMsgs, forget, saveInbox, saveMsgs } from './cache';
 import { fragmentsText } from './components';
 import { Login } from './Login';
 import { Inbox } from './Inbox';
@@ -46,7 +63,8 @@ type Screen =
   | 'settings'
   | 'app'
   | 'new'
-  | 'complaint';
+  | 'complaint'
+  | 'rooms';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
@@ -67,6 +85,32 @@ export default function App() {
     from: string | null;
   } | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
+  /** where the open chat's oldest page begins, and whether there's more before it */
+  const older = useRef<{ key: string | null; more: boolean }>({ key: null, more: false });
+  const [canOlder, setCanOlder] = useState(false);
+  const [members, setMembers] = useState<string[]>([]);
+  /** whose profile is shown over the screen */
+  const [profile, setProfile] = useState<string | null>(null);
+  const [invites, setInvites] = useState<GroupInvite[]>([]);
+  const [rooms, setRooms] = useState<RoomsState>(roomsState);
+  /** the rooms list: one group's, or (null) all */
+  const [roomsGroup, setRoomsGroup] = useState<string | null>(null);
+  /** the room we're in, on screen */
+  const [roomOpen, setRoomOpen] = useState(false);
+  useEffect(() => onRooms(setRooms), []);
+  useEffect(() => (roomOpen ? onBackKey(() => setRoomOpen(false)) : undefined), [roomOpen]);
+  useEffect(() => {
+    if (!rooms.current) setRoomOpen(false);
+  }, [rooms.current]);
+  const roomsStarted = useRef(false);
+  /** shared from another app, waiting for a conversation to go to */
+  const [share, setShare] = useState<SharedItems | null>(null);
+  /** …and once one is picked: for its composer */
+  const [draft, setDraft] = useState<{ path: string; items: SharedItems } | null>(null);
+  useEffect(() => (share ? onBackKey(() => setShare(null)) : undefined), [share]);
+  const invitesRef = useRef(invites);
+  invitesRef.current = invites;
+  useEffect(() => (profile ? onBackKey(() => setProfile(null)) : undefined), [profile]);
   const [notif, setNotif] = useState<NotificationState | null>(null);
   /** the group whose channels are listed (the desktop's group → channels → chat) */
   const [group, setGroup] = useState<string | null>(null);
@@ -139,8 +183,20 @@ export default function App() {
   const refreshInbox = useCallback(async () => {
     setLoadingInbox(true);
     try {
-      const list = await loadInbox();
+      const list = await loadInbox().catch(() => null);
+      // out of reach: keep what's shown (the cache); the reconnect looks again
+      if (!list) return;
       setConvos(list);
+      // rooms: the groups' lines, and who's in them
+      const flags = Array.from(
+        new Set(list.flatMap((c) => (c.whom.kind === 'channel' ? [c.whom.group] : [])))
+      );
+      if (!roomsStarted.current) {
+        roomsStarted.current = true;
+        initRooms(flags).catch(() => {
+          roomsStarted.current = false;
+        });
+      } else discover(flags);
       if (pendingOpen.current) {
         const c = list.find((x) => x.path === pendingOpen.current);
         pendingOpen.current = null;
@@ -156,21 +212,42 @@ export default function App() {
   const start = useCallback(
     async (ship: string) => {
       setOur(ship);
+      // what we saw last time, at once, while the ship is asked again
+      const cached = await cachedInbox(ship);
+      if (cached) {
+        setConvos((now) => (now.length ? now : cached.convos));
+        setPreviews((now) => ({ ...cached.previews, ...now }));
+        setContacts((now) => ({ ...cached.contacts, ...now }));
+        knowShips(Object.keys(cached.contacts));
+      }
       setScreen('inbox');
       Ship.notificationState()
         .then(setNotif)
         .catch(() => undefined);
-      loadContacts().then(setContacts);
+      loadContacts().then((c) => {
+        knowShips(Object.keys(c));
+        setContacts(c);
+      });
       initCalls().then((ok) => {
         setCanCall(ok);
         const p = pendingCall.current;
         pendingCall.current = null;
         if (ok && p) adoptCall(p.id, p.answer);
       });
+      refreshInvites();
       await refreshInbox();
     },
     [refreshInbox]
   );
+
+  /** invitations; a group we were joining that's gone from them has joined: list it */
+  const refreshInvites = useCallback(async () => {
+    const list = await loadInvites().catch(() => null);
+    if (!list) return;
+    const before = invitesRef.current;
+    setInvites(list);
+    if (before.some((b) => !list.some((x) => x.flag === b.flag))) refreshInbox();
+  }, []);
 
   const openConvo = useCallback(async (c: Convo) => {
     // a chat belongs to Messages: back from it goes there
@@ -179,13 +256,38 @@ export default function App() {
     setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
     setMsgs([]);
+    cachedMsgs(getOur(), c.path).then((m) => {
+      // only while the ship hasn't answered yet
+      if (openRef.current?.path === c.path && m.length)
+        setMsgs((now) => (now.length ? now : m));
+    });
     setOpenUnread(c.unread > 0 ? { count: c.unread, from: c.unreadFrom ?? null } : null);
     setScreen('chat');
     Ship.setOpenChat({ chat: c.path });
     setLoadingChat(true);
+    older.current = { key: null, more: false };
+    setCanOlder(false);
+    setMembers(c.members ?? (c.peer ? [c.peer] : []));
+    if (c.whom.kind === 'channel')
+      loadMembers(c.whom.group).then((m) => {
+        if (openRef.current?.path === c.path) {
+          setMembers(m);
+          knowShips(m);
+        }
+      });
     try {
       // enough to reach the first unread message
-      setMsgs(await loadHistory(c.path, Math.max(100, c.unread + 30)));
+      const page = await loadNewest(c.path, Math.max(100, c.unread + 30));
+      if (openRef.current?.path === c.path && !page.failed) {
+        setMsgs((shown) =>
+          // the cache drew it already: keep what's being sent
+          [...page.msgs, ...shown.filter((m) => m.pending || m.failed)].sort(
+            (a, b) => a.sent - b.sent
+          )
+        );
+        older.current = { key: page.oldest, more: page.full };
+        setCanOlder(page.full);
+      }
     } finally {
       setLoadingChat(false);
     }
@@ -221,11 +323,31 @@ export default function App() {
     setScreen('inbox');
   }, []);
 
+  const loadOlderMsgs = useCallback(async () => {
+    const c = openRef.current;
+    const o = older.current;
+    if (!c || !o.key || !o.more) return;
+    const page = await loadOlder(c.path, o.key, 60);
+    if (openRef.current?.path !== c.path) return;
+    older.current = { key: page.oldest ?? o.key, more: page.full };
+    setCanOlder(page.full);
+    if (page.msgs.length) setMsgs((list) => mergeOlder(list, page.msgs));
+  }, []);
+
   const closeConvo = useCallback(() => {
     setOpen(null);
     setScreen('inbox');
     Ship.setOpenChat({ chat: null });
   }, []);
+
+  // keep what's shown for next time
+  useEffect(() => {
+    if (screen === 'login' || screen === 'starting' || !convos.length) return;
+    saveInbox(getOur(), { convos, previews, contacts });
+  }, [convos, previews, contacts]);
+  useEffect(() => {
+    if (open && !loadingChat && msgs.length) saveMsgs(getOur(), open.path, msgs);
+  }, [msgs, loadingChat]);
 
   // ---------------------------------------------------------------
   // start-up, live events, back button
@@ -245,12 +367,36 @@ export default function App() {
         .then((i) => setUpdate(i.latest))
         .catch(() => undefined);
     });
+    Ship.addListener('share', (items) => {
+      if (items.text || items.files.length) setShare(items);
+    });
     Ship.addListener('update', (i) => setUpdate(i.latest));
     Ship.addListener('openUpdate', () => {
       if (screenRef.current !== 'login' && screenRef.current !== 'starting')
         setScreen('settings');
     });
-    Ship.addListener('status', (e) => setStatus(e.status));
+    let wasConnected = false;
+    Ship.addListener('status', (e) => {
+      setStatus(e.status);
+      const now = e.status === 'connected';
+      // back in touch: what we show may be old
+      if (now && !wasConnected && screenRef.current !== 'login' && screenRef.current !== 'starting') {
+        refreshInbox();
+        refreshInvites();
+        const c = openRef.current;
+        if (c)
+          loadNewest(c.path).then((page) => {
+            if (openRef.current?.path !== c.path || page.failed) return;
+            setMsgs((list) => mergeNewest(list, page.msgs));
+            // opened while out of reach: now it can page back
+            if (!older.current.key) {
+              older.current = { key: page.oldest, more: page.full };
+              setCanOlder(page.full);
+            }
+          });
+      }
+      wasConnected = now;
+    });
     onCall(setCall);
     Ship.addListener('call', (e) => adoptCall(e.id, e.answer));
     Ship.addListener('open', (e) => {
@@ -262,6 +408,7 @@ export default function App() {
       // a call stays on; back just leaves Realm
       if (callRef.current && callRef.current.phase !== 'ended')
         CapApp.minimizeApp();
+      else if (backOverlay()) return;
       else if (screenRef.current === 'chat') closeConvo();
       else if (screenRef.current === 'app')
         // back within the app first, then out to the list
@@ -275,6 +422,7 @@ export default function App() {
       else if (screenRef.current === 'settings') setScreen('inbox');
       else if (screenRef.current === 'new') setScreen('inbox');
       else if (screenRef.current === 'complaint') setScreen('settings');
+      else if (screenRef.current === 'rooms') setScreen('inbox');
       else CapApp.minimizeApp();
     });
     CapApp.addListener('resume', () => {
@@ -282,7 +430,11 @@ export default function App() {
         return;
       refreshInbox();
       const c = openRef.current;
-      if (c) loadHistory(c.path).then(setMsgs);
+      if (c)
+        loadHistory(c.path).then((fresh) => {
+          if (openRef.current?.path === c.path)
+            setMsgs((list) => mergeNewest(list, fresh));
+        });
     });
   }, []);
 
@@ -331,6 +483,45 @@ export default function App() {
         path = c.path;
       }
       const isOpen = openRef.current?.path === path;
+      if (ev.reply) {
+        const r = ev.reply;
+        if (isOpen)
+          setMsgs((list) =>
+            list.map((m) => {
+              if (m.id !== r.parent) return m;
+              let thread = m.thread ?? [];
+              if (r.deleted) thread = thread.filter((x) => x.id !== r.deleted);
+              else if (r.msg) {
+                const msg = r.msg;
+                if (thread.some((x) => x.id === msg.id))
+                  thread = thread.map((x) => (x.id === msg.id ? msg : x));
+                else {
+                  // ours came back: it replaces the one drawn while sending
+                  const flat = (f: Msg['fragments']) =>
+                    // spaces aside: a picture before the text reads with or without one
+                fragmentsText(f).replace(/\s+/g, '');
+                  const i = thread.findIndex(
+                    (x) =>
+                      (x.pending || x.failed) &&
+                      x.author === msg.author &&
+                      flat(x.fragments) === flat(msg.fragments)
+                  );
+                  thread = [...thread.filter((_, j) => j !== i), msg].sort(
+                    (a, b) => a.sent - b.sent
+                  );
+                }
+              }
+              const count = Number(r.meta?.replyCount ?? r.meta?.['reply-count']);
+              return {
+                ...m,
+                thread,
+                replies: Number.isFinite(count) && count >= 0 ? count : thread.length,
+              };
+            })
+          );
+        refreshUnread();
+        return;
+      }
       if (ev.msg) {
         const msg = ev.msg;
         setPreviews((p) => ({
@@ -346,7 +537,8 @@ export default function App() {
               return list.map((m) => (m.id === msg.id ? msg : m));
             // our own message came back: it replaces the one we drew while sending
             const flat = (f: Msg['fragments']) =>
-              fragmentsText(f).replace(/\s+/g, ' ');
+              // spaces aside: a picture before the text reads with or without one
+              fragmentsText(f).replace(/\s+/g, '');
             const text = flat(msg.fragments);
             const pending = list.findIndex(
               (m) =>
@@ -365,16 +557,22 @@ export default function App() {
         setMsgs((list) => list.filter((m) => m.id !== ev.deleted));
       } else if (isOpen && openRef.current) {
         // a reaction or an edit: read the conversation again
-        loadHistory(openRef.current.path).then((list) => {
-          if (openRef.current?.path === path) setMsgs(list);
+        loadHistory(openRef.current.path).then((fresh) => {
+          if (openRef.current?.path === path)
+            setMsgs((list) => mergeNewest(list, fresh));
         });
       }
       if (!convosRef.current.some((c) => c.path === path)) refreshInbox();
       else refreshUnread();
     };
+    let inviteTimer: any = null;
     const stops = [
       watch('chat', '/v4', onEvent('chat')),
       watch('channels', '/v4', onEvent('channels')),
+      watch('groups', '/v1/foreigns', () => {
+        clearTimeout(inviteTimer);
+        inviteTimer = setTimeout(refreshInvites, 500);
+      }),
     ];
     return () => stops.forEach((s) => s());
   }, [screen === 'login' || screen === 'starting']);
@@ -383,7 +581,45 @@ export default function App() {
 
   const needsSetup = !!notif && (!notif.allowed || !notif.unrestricted);
 
-  const overlay = call ? <Call call={call} contacts={contacts} /> : null;
+  const overlay = (
+    <>
+      {profile && (
+        <div className="overlay">
+          <Profile
+            ship={profile}
+            contacts={contacts}
+            onBack={() => setProfile(null)}
+            onSaved={(c) => setContacts((all) => ({ ...all, [profile]: c }))}
+            onMessage={() => {
+              const ship = profile;
+              setProfile(null);
+              if (openRef.current?.whom.kind === 'dm' && openRef.current.whom.ship === ship)
+                return;
+              const existing = convosRef.current.find(
+                (c) => c.whom.kind === 'dm' && c.whom.ship === ship
+              );
+              openConvo(existing ?? dmConvo(ship));
+            }}
+            onCall={
+              canCall
+                ? () => {
+                    const ship = profile;
+                    setProfile(null);
+                    startCall(ship);
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+      {roomOpen && rooms.current && (
+        <div className="overlay">
+          <RoomView rooms={rooms} contacts={contacts} onBack={() => setRoomOpen(false)} />
+        </div>
+      )}
+      {call ? <Call call={call} contacts={contacts} /> : null}
+    </>
+  );
 
   if (screen === 'starting') return <div className="login" />;
   if (screen === 'login') {
@@ -397,6 +633,43 @@ export default function App() {
       />
     );
   }
+  if (share) {
+    return (
+      <>
+        <SharePicker
+          share={share}
+          convos={convos}
+          contacts={contacts}
+          onCancel={() => setShare(null)}
+          onPick={(c) => {
+            setDraft({ path: c.path, items: share });
+            setShare(null);
+            openConvo(c);
+          }}
+        />
+        {overlay}
+      </>
+    );
+  }
+  if (screen === 'rooms') {
+    const groupTitles: Record<string, string> = {};
+    for (const c of convos)
+      if (c.whom.kind === 'channel') groupTitles[c.whom.group] = c.subtitle || c.whom.group;
+    return (
+      <>
+        <RoomsList
+          rooms={rooms}
+          group={roomsGroup}
+          groupTitle={roomsGroup ? groupTitles[roomsGroup] : undefined}
+          groups={groupTitles}
+          contacts={contacts}
+          onBack={() => setScreen('inbox')}
+          onOpenRoom={() => setRoomOpen(true)}
+        />
+        {overlay}
+      </>
+    );
+  }
   if (screen === 'settings') {
     return (
       <>
@@ -408,6 +681,8 @@ export default function App() {
           onChanged={setNotif}
           onComplaint={() => setScreen('complaint')}
           onLoggedOut={() => {
+            forget(getOur());
+            setInvites([]);
             setGroup(null);
             setApp(null);
             setApps([]);
@@ -470,6 +745,11 @@ export default function App() {
       contacts={contacts}
       status={status}
       onSettings={() => setScreen('settings')}
+      onProfile={() => setProfile(getOur())}
+      onRooms={() => {
+        setRoomsGroup(null);
+        setScreen('rooms');
+      }}
     />
   );
   if (screen === 'chat' && open && channelKind(open) !== 'chat') {
@@ -481,6 +761,9 @@ export default function App() {
           msgs={msgs}
           contacts={contacts}
           loading={loadingChat}
+          members={members}
+          canLoadOlder={canOlder}
+          onLoadOlder={loadOlderMsgs}
           onBack={closeConvo}
           onChange={setMsgs}
         />
@@ -498,6 +781,11 @@ export default function App() {
           contacts={contacts}
           loading={loadingChat}
           unread={openUnread}
+          members={members}
+          canLoadOlder={canOlder}
+          onLoadOlder={loadOlderMsgs}
+          onProfile={setProfile}
+          draft={draft?.path === open.path ? draft.items : null}
           onBack={closeConvo}
           onSent={(m) => setMsgs((list) => [...list, m])}
           onChange={setMsgs}
@@ -539,7 +827,48 @@ export default function App() {
         onCloseGroup={() => setGroup(null)}
         onSettings={() => setScreen('settings')}
         onNewChat={() => setScreen('new')}
-        top={top}
+        top={
+          <>
+            {top}
+            {rooms.current && !roomOpen && (
+              <RoomBar rooms={rooms} onOpen={() => setRoomOpen(true)} />
+            )}
+          </>
+        }
+        onRooms={
+          rooms.ready
+            ? (flag) => {
+                setRoomsGroup(flag);
+                setScreen('rooms');
+              }
+            : undefined
+        }
+        roomsLive={Object.fromEntries(
+          Object.entries(
+            rooms.rooms.reduce<Record<string, number>>((a, r) => {
+              if (r.group) a[r.group] = (a[r.group] ?? 0) + r.present.length;
+              return a;
+            }, {})
+          )
+        )}
+        invites={invites}
+        onJoin={async (flag) => {
+          await joinGroup(flag);
+          setInvites((l) => l.map((i) => (i.flag === flag ? { ...i, progress: 'join' } : i)));
+          // joining takes the host a moment: look again until it's in
+          for (const ms of [3000, 8000, 20000]) setTimeout(refreshInvites, ms);
+        }}
+        onDecline={async (flag) => {
+          await declineInvite(flag);
+          setInvites((l) => l.filter((i) => i.flag !== flag));
+        }}
+        onLeave={async (flag) => {
+          await leaveGroup(flag);
+          setGroup(null);
+          setConvos((list) =>
+            list.filter((c) => !(c.whom.kind === 'channel' && c.whom.group === flag))
+          );
+        }}
       />
       {overlay}
     </>

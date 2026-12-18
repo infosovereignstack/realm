@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo, useState } from 'react';
 
-import type { Contact, Convo, GroupEntry } from './data';
+import type { Contact, Convo, GroupEntry, GroupInvite } from './data';
 import { channelKind, getOur, inboxEntries } from './data';
 import { Avatar, Icon, nameOf, timeLabel } from './components';
 
@@ -22,6 +22,12 @@ export function Inbox({
   onSettings,
   onNewChat,
   top,
+  invites = [],
+  onJoin,
+  onDecline,
+  onLeave,
+  onRooms,
+  roomsLive = {},
 }: {
   convos: Convo[];
   contacts: Record<string, Contact>;
@@ -40,8 +46,30 @@ export function Inbox({
   onNewChat: () => void;
   /** the top bar (Apps.tsx's TopBar), when no group is open */
   top: ReactNode;
+  /** groups we're invited to */
+  invites?: GroupInvite[];
+  onJoin?: (flag: string) => Promise<void>;
+  onDecline?: (flag: string) => Promise<void>;
+  onLeave?: (flag: string) => Promise<void>;
+  /** a group's rooms */
+  onRooms?: (flag: string) => void;
+  /** how many are in each group's rooms now */
+  roomsLive?: Record<string, number>;
 }) {
   const [query, setQuery] = useState('');
+  const [leaving, setLeaving] = useState(false);
+  const [busy, setBusy] = useState<Record<string, string>>({});
+  const act = async (flag: string, what: string, fn?: (f: string) => Promise<void>) => {
+    if (!fn) return;
+    setBusy((b) => ({ ...b, [flag]: what }));
+    try {
+      await fn(flag);
+    } catch {
+      setBusy((b) => ({ ...b, [flag]: 'failed' }));
+      return;
+    }
+    if (what !== 'join') setBusy(({ [flag]: _, ...rest }) => rest);
+  };
   const [searching, setSearching] = useState(false);
   const entries = useMemo(() => inboxEntries(convos), [convos]);
   const openGroup = group
@@ -88,6 +116,25 @@ export function Inbox({
               {groupEntry.channels.length === 1 ? '' : 's'}
             </span>
           </div>
+          {onRooms && (
+            <button
+              className={`icon-btn rooms-btn ${roomsLive[groupEntry.flag] ? 'live' : ''}`}
+              aria-label="Rooms"
+              onClick={() => onRooms(groupEntry.flag)}
+            >
+              <Icon name="users" size={21} />
+              {!!roomsLive[groupEntry.flag] && <span className="rooms-count">{roomsLive[groupEntry.flag]}</span>}
+            </button>
+          )}
+          {onLeave && groupEntry.flag.split('/')[0] !== getOur() && (
+            <button
+              className="icon-btn"
+              aria-label="Leave group"
+              onClick={() => setLeaving(true)}
+            >
+              <Icon name="leave" size={20} />
+            </button>
+          )}
         </header>
       ) : (
         top
@@ -145,6 +192,39 @@ export function Inbox({
             {query ? 'No matches' : 'No conversations yet'}
           </div>
         )}
+        {!groupEntry && !q &&
+          invites.map((inv) => {
+            const state = busy[inv.flag] ?? (inv.progress && inv.progress !== 'error' ? 'join' : '');
+            return (
+              <div key={`invite:${inv.flag}`} className="row invite-row">
+                <GroupAvatar g={{ flag: inv.flag, title: inv.title, image: inv.image, channels: [] } as unknown as GroupEntry} />
+                <div className="row-main">
+                  <div className="row-title ellipsis">{inv.title}</div>
+                  <div className="row-sub ellipsis">
+                    {state === 'failed' || inv.progress === 'error'
+                      ? 'Couldn’t reach the group’s host. Try again.'
+                      : `Invited by ${nameOf(inv.from, contacts)}`}
+                  </div>
+                </div>
+                {state === 'join' ? (
+                  <span className="invite-busy">
+                    <span className="spinner dark" /> Joining
+                  </span>
+                ) : state === 'decline' ? (
+                  <span className="spinner dark" />
+                ) : (
+                  <div className="invite-actions">
+                    <button className="btn small ghost" onClick={() => act(inv.flag, 'decline', onDecline)}>
+                      Decline
+                    </button>
+                    <button className="btn small" onClick={() => act(inv.flag, 'join', onJoin)}>
+                      Join
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         {shown.map((e) =>
           e.kind === 'group' ? (
             <GroupRow
@@ -168,6 +248,28 @@ export function Inbox({
           )
         )}
       </div>
+
+      {leaving && groupEntry && (
+        <div className="sheet-back" onClick={() => setLeaving(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-note">
+              Leave {groupEntry.title}? You can join again if you're invited.
+            </div>
+            <button
+              className="sheet-item danger"
+              onClick={() => {
+                setLeaving(false);
+                onLeave?.(groupEntry.flag);
+              }}
+            >
+              <Icon name="leave" size={18} /> Leave group
+            </button>
+            <button className="sheet-item" onClick={() => setLeaving(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
