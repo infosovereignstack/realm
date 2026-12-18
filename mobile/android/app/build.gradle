@@ -14,8 +14,8 @@ android {
     defaultConfig {
         applicationId "io.github.infosovereignstack.realm"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 8
-        versionName "0.5.0"
+        versionCode 9
+        versionName "0.6.0"
         // test builds can pose as another version, and read another feed:
         // -PrealmVersionCode=.. -PrealmVersionName=.. -PrealmUpdateFeed=http://..
         if (project.hasProperty('realmVersionCode')) versionCode project.realmVersionCode.toInteger()
