@@ -6,8 +6,8 @@ import type { SfuStatus } from './trunk.bridge';
 import {
   TrunkHostedRoom,
   TrunkIceServer,
-  TrunkSfu,
   TrunkLine,
+  TrunkSfu,
   TrunkSig,
   TrunkStatus,
   TrunkUpdate,
@@ -28,6 +28,7 @@ export const TRUNK_MIN_WIRE = 8;
 
 export class TrunkService extends AbstractService<TrunkUpdate> {
   private subscriptionId: number | null = null;
+  private subscribing: Promise<void> | null = null;
 
   constructor(options?: ServiceOptions) {
     super('trunkService', options);
@@ -79,27 +80,97 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
     }
   }
 
-  private async _subscribe() {
-    if (this.subscriptionId !== null) return;
-    await this._conduit().watch({
-      app: 'trunk',
-      path: '/calls',
-      onSubscribed: (id: number) => {
-        this.subscriptionId = id;
-        log.info('trunk.service.ts:', 'subscribed to %trunk /calls');
-      },
-      onEvent: (data: any) => {
-        this.sendUpdate({ type: 'event', payload: data });
-      },
-      onQuit: () => {
-        log.warn('trunk.service.ts:', '/calls kicked, resubscribing');
-        this.subscriptionId = null;
-        this._subscribe();
-      },
-      onError: (_id: number, err: any) => {
-        log.error('trunk.service.ts:', '/calls error', err);
-      },
+  /**
+   * Whether our /calls watch is still on the conduit. A reconnect wipes
+   * the conduit's watches, and a failed subscribe never lands, so the id
+   * alone can't be trusted: without the watch nothing %trunk sends us
+   * (signals, invitations, presence) ever arrives, while sending still
+   * works.
+   */
+  public isSubscribed(): boolean {
+    const id = this.subscriptionId;
+    return id !== null && this._conduit()?.watches?.has(id) === true;
+  }
+
+  /**
+   * Subscribe to /calls unless a live watch is already there. Safe to
+   * call as often as wanted: the renderer calls it on every connect.
+   */
+  public async ensureSubscribed(): Promise<
+    TrunkStatus & { subscribed: boolean }
+  > {
+    const status = await this.getStatus();
+    if (status.state === 'ready' && !this.isSubscribed()) {
+      await this._subscribe();
+    }
+    return { ...status, subscribed: this.isSubscribed() };
+  }
+
+  /** Drop our /calls watch, whatever state it is in, and make a new one. */
+  public async resubscribe(): Promise<boolean> {
+    const old = this.subscriptionId;
+    this.subscriptionId = null;
+    this.subscribing = null;
+    if (old !== null && this._conduit()?.watches?.has(old)) {
+      try {
+        this._conduit().unsubscribe(old);
+      } catch (e) {
+        // already gone
+      }
+    }
+    log.warn('trunk.service.ts:', 'resubscribing to /calls on request');
+    await this._subscribe();
+    return this.isSubscribed();
+  }
+
+  private async _subscribe(): Promise<void> {
+    if (this.isSubscribed()) return;
+    // one at a time: init, a reconnect and the renderer can all ask at once
+    if (this.subscribing) return this.subscribing;
+    this.subscriptionId = null;
+    const attempt = new Promise<void>((resolve) => {
+      const done = setTimeout(resolve, 10_000);
+      const finish = () => {
+        clearTimeout(done);
+        resolve();
+      };
+      this._conduit()
+        .watch({
+          app: 'trunk',
+          path: '/calls',
+          onSubscribed: (id: number) => {
+            this.subscriptionId = id;
+            log.info('trunk.service.ts:', 'subscribed to %trunk /calls');
+            finish();
+          },
+          onEvent: (data: any) => {
+            this.sendUpdate({ type: 'event', payload: data });
+          },
+          onQuit: () => {
+            log.warn('trunk.service.ts:', '/calls kicked, resubscribing');
+            this.subscriptionId = null;
+            this._subscribe();
+          },
+          onError: (_id: number, err: any) => {
+            log.error('trunk.service.ts:', '/calls error', err);
+            this.subscriptionId = null;
+            finish();
+          },
+        })
+        .then((ok: boolean) => {
+          if (!ok) {
+            log.error('trunk.service.ts:', "couldn't post the /calls watch");
+            finish();
+          }
+        })
+        .catch(() => finish());
     });
+    this.subscribing = attempt;
+    try {
+      await attempt;
+    } finally {
+      if (this.subscribing === attempt) this.subscribing = null;
+    }
   }
 
   public reset() {
@@ -111,6 +182,7 @@ export class TrunkService extends AbstractService<TrunkUpdate> {
       }
     }
     this.subscriptionId = null;
+    this.subscribing = null;
   }
 
   private async _act(json: Record<string, unknown>) {

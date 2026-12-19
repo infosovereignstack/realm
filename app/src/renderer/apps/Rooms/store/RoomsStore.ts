@@ -451,7 +451,10 @@ export class RoomsStore extends EventsEmitter {
   @action
   async connect() {
     this.status = 'connecting';
-    const status: TrunkStatus = await TrunkIPC.getStatus();
+    // not just the status: also (re)make our /calls watch if a reconnect
+    // or a failed start left us without one, or nothing sent to us
+    // would ever arrive
+    const status: TrunkStatus = await TrunkIPC.ensureSubscribed();
     this.applyStatus(status);
     if (status.state !== 'ready') return;
     const [ice, lines, hosted, sfu] = await Promise.all([

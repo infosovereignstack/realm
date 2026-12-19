@@ -10,6 +10,9 @@
 //                    reject (same id)                 why not
 //   host -> friend   offer  theater/invite/<nonce>   'realm-theater:'+json
 //   either           hangup (same id)                 gone
+//   host -> viewer   offer  theater/seen/<nonce>     "your request arrived"
+//   friend -> host   offer  theater/seen/<nonce>     "your invitation arrived"
+//   us -> us         offer  theater/ping/<nonce>     can Realm hear our ship?
 //
 // The media then runs straight from the host to each viewer: the film's
 // picture and stereo sound, and a voice track both ways. The host mixes
@@ -28,6 +31,8 @@ import { TrunkIPC } from 'renderer/stores/ipc';
 const SIG = 'theater/';
 const INVITE = 'theater/invite/';
 const INVITE_SDP = 'realm-theater:';
+const SEEN = 'theater/seen/';
+const PING = 'theater/ping/';
 
 const MAX_VIEWERS = 8;
 const KNOCK_MS = 60_000;
@@ -37,6 +42,19 @@ const STATE_EVERY_MS = 4_000;
 const INVITE_TTL_MS = 6 * 3600_000;
 const VIDEO_BITRATE = 5_000_000;
 const FILM_AUDIO_BITRATE = 256_000;
+/** a signal to ourselves comes back in well under a second */
+const PING_MS = 6_000;
+const CHECK_EVERY_MS = 120_000;
+/** how long before a viewer says the host's Realm hasn't answered */
+const SEEN_WAIT_MS = 15_000;
+const INVITE_ACK_MS = 20_000;
+
+const DEAF =
+  "Realm isn't hearing back from your ship, so friends' join requests and invitations can't reach you. Quit and reopen Realm. If that doesn't help, check that %trunk is running on your ship.";
+
+const seenSig = (n: string): TrunkSig => ({
+  offer: { id: `${SEEN}${n}`, sdp: '', fpr: '' },
+});
 
 export const isTheaterSig = (id: string) => id.startsWith(SIG);
 
@@ -190,6 +208,8 @@ export class TheaterStore {
   /** host: the element playing the file */
   @observable movieEl: HTMLVideoElement | null = null;
   @observable movieTitle = '';
+  /** whether a signal to our own ship came back: null until checked */
+  @observable hearing: boolean | null = null;
 
   private rooms: RoomsStore | null = null;
   private viewers = new Map<string, Viewer>();
@@ -203,9 +223,24 @@ export class TheaterStore {
   private micStream: MediaStream | null = null;
   private micGain: GainNode | null = null;
   private windowTimer: ReturnType<typeof setTimeout> | null = null;
+  private windowOpen = false;
+  private pings = new Map<string, () => void>();
+  private checking: Promise<boolean> | null = null;
+  private joinSeen = false;
+  private seenTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingInvites = new Map<
+    string,
+    { ship: string; timer: ReturnType<typeof setTimeout> }
+  >();
 
   constructor() {
     makeObservable(this);
+    // keep checking while it matters: a Theater open, or the window up
+    // to receive invitations
+    setInterval(() => {
+      if (this.ready && (this.windowOpen || this.mode === 'hosting'))
+        this.checkLine();
+    }, CHECK_EVERY_MS);
   }
 
   @action
@@ -292,8 +327,66 @@ export class TheaterStore {
     return { iceServers: this.rooms?.rtcConfig.iceServers ?? [] };
   }
 
-  private send(ship: string, sig: TrunkSig) {
-    return TrunkIPC.sendSignal(ship, sig);
+  /** Resolves false (and says so) if our own ship refused to send it. */
+  private send(ship: string, sig: TrunkSig): Promise<boolean> {
+    return Promise.resolve(TrunkIPC.sendSignal(ship, sig)).then(
+      () => true,
+      () => {
+        runInAction(
+          () =>
+            (this.error = `Your ship wouldn't send that to ${ship}. Is Realm still connected to your ship?`)
+        );
+        return false;
+      }
+    );
+  }
+
+  // ------------------ can we hear our ship? ------------------ //
+
+  /**
+   * Send a signal to our own ship and wait for it on /calls. If it
+   * doesn't come back, nothing a friend sends would either: remake the
+   * subscription and try once more, then say so.
+   */
+  checkLine(): Promise<boolean> {
+    if (this.checking) return this.checking;
+    const run = (async () => {
+      let ok = await this.ping();
+      if (!ok) {
+        await Promise.resolve(TrunkIPC.resubscribe()).catch(() => false);
+        ok = await this.ping();
+      }
+      runInAction(() => {
+        this.hearing = ok;
+        if (!ok) this.error = DEAF;
+        else if (this.error === DEAF) this.error = null;
+      });
+      return ok;
+    })();
+    this.checking = run;
+    run.finally(() => {
+      if (this.checking === run) this.checking = null;
+    });
+    return run;
+  }
+
+  private ping(): Promise<boolean> {
+    if (!this.ourId) return Promise.resolve(false);
+    const n = nonce();
+    return new Promise((resolve) => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        this.pings.delete(n);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), PING_MS);
+      this.pings.set(n, () => finish(true));
+      this.send(this.ourId, {
+        offer: { id: `${PING}${n}`, sdp: '', fpr: '' },
+      }).then((sent) => {
+        if (!sent) finish(false);
+      });
+    });
   }
 
   // ------------------ signals ------------------ //
@@ -302,8 +395,20 @@ export class TheaterStore {
   @action
   onSignal(from: string, sig: TrunkSig) {
     const id = sigIdOf(sig);
+    if (id.startsWith(PING)) {
+      if (from === this.ourId) this.pings.get(id.slice(PING.length))?.();
+      return;
+    }
+    if (id.startsWith(SEEN)) {
+      if ('offer' in sig) this.onSeen(from, id.slice(SEEN.length));
+      return;
+    }
     if (id.startsWith(INVITE)) {
-      if ('offer' in sig) this.onInvite(from, sig.offer.sdp);
+      const n = id.slice(INVITE.length);
+      if ('offer' in sig) {
+        // tell the host it arrived, so they know we have it
+        if (this.onInvite(from, sig.offer.sdp)) this.send(from, seenSig(n));
+      } else if ('reject' in sig) this.onInviteFailed(from, n);
       return;
     }
     const host = id.slice(SIG.length).split('/')[0];
@@ -340,6 +445,7 @@ export class TheaterStore {
     this.savedTitle = title.trim();
     this.save();
     this.publishRoster();
+    this.checkLine();
   }
 
   @action
@@ -368,6 +474,9 @@ export class TheaterStore {
       this.send(from, { reject: { id, reason: 'not open' } });
       return;
     }
+    // say at once that it arrived, so they don't wait in the dark
+    const n = id.split('/')[2];
+    if (n) this.send(from, seenSig(n));
     // the same ship again (a reload, a second try): the new one wins
     const old = this.viewers.get(from);
     if (old) {
@@ -597,10 +706,58 @@ export class TheaterStore {
     }
     if (this.mode === 'hosting') {
       const sdp = INVITE_SDP + JSON.stringify({ title: this.title });
-      this.send(ship, { offer: { id: `${INVITE}${nonce()}`, sdp, fpr: '' } });
+      const n = nonce();
+      this.pendingInvites.forEach((p, k) => {
+        if (p.ship !== ship) return;
+        clearTimeout(p.timer);
+        this.pendingInvites.delete(k);
+      });
+      this.pendingInvites.set(n, {
+        ship,
+        timer: setTimeout(() => {
+          if (!this.pendingInvites.delete(n)) return;
+          runInAction(
+            () =>
+              (this.notice = `No word back from ${ship}'s Realm yet. If they don't see your invitation, they may be offline, or need to reopen or update Realm. They can still join with your name, ${this.ourId}.`)
+          );
+        }, INVITE_ACK_MS),
+      });
+      this.send(ship, { offer: { id: `${INVITE}${n}`, sdp, fpr: '' } });
       this.notice = `Invited ${ship}. They can join from their Theater.`;
     }
     return true;
+  }
+
+  @action
+  private onSeen(from: string, n: string) {
+    const j = this.joined;
+    if (
+      j &&
+      this.mode === 'joining' &&
+      from === this.host &&
+      j.id.endsWith(`/${n}`)
+    ) {
+      this.joinSeen = true;
+      if (this.seenTimer) clearTimeout(this.seenTimer);
+      this.seenTimer = null;
+      this.status = `${from}'s Realm got your request. Waiting for them to let you in…`;
+      return;
+    }
+    const p = this.pendingInvites.get(n);
+    if (p && p.ship === from) {
+      clearTimeout(p.timer);
+      this.pendingInvites.delete(n);
+      this.notice = `${from}'s Realm got your invitation.`;
+    }
+  }
+
+  @action
+  private onInviteFailed(from: string, n: string) {
+    const p = this.pendingInvites.get(n);
+    if (!p || p.ship !== from) return;
+    clearTimeout(p.timer);
+    this.pendingInvites.delete(n);
+    this.notice = `Couldn't deliver your invitation to ${from}: their ship didn't take it. They can still join with your name, ${this.ourId}.`;
   }
 
   // ------------------ the film (host) ------------------ //
@@ -625,7 +782,7 @@ export class TheaterStore {
       URL.revokeObjectURL(url);
       runInAction(
         () =>
-          (this.error = `Realm can't play ${file.name}. Try an MP4 with H.264 video and AAC sound.`)
+          (this.error = `Realm can't play ${file.name}. MP4 and MKV files with H.264 or HEVC video and AAC sound always work.`)
       );
       return;
     }
@@ -647,6 +804,37 @@ export class TheaterStore {
     this.viewers.forEach((v) => this.fillFilm(v));
     this.stateTimer = setInterval(tell, STATE_EVERY_MS);
     this.sendMovieState();
+    this.watchForSilence(el, file.name);
+  }
+
+  /**
+   * A file can open and play while one of its tracks can't be decoded:
+   * MKVs with AC3, E-AC3 or DTS sound play with no sound at all, and
+   * nothing reports an error. Once it has played a couple of seconds,
+   * look at what was actually decoded.
+   */
+  private watchForSilence(el: HTMLVideoElement, name: string) {
+    const check = () => {
+      if (el.currentTime < 2) return;
+      el.removeEventListener('timeupdate', check);
+      if (this.movieEl !== el) return;
+      const v = el as HTMLVideoElement & {
+        webkitAudioDecodedByteCount?: number;
+      };
+      const noPicture = el.videoWidth === 0;
+      const noSound = v.webkitAudioDecodedByteCount === 0;
+      if (!noPicture && !noSound) return;
+      const fix = noPicture
+        ? 'ffmpeg -i in.mkv -c:v libx264 -c:a aac out.mp4'
+        : 'ffmpeg -i in.mkv -c:v copy -c:a aac -b:a 256k out.mp4';
+      runInAction(
+        () =>
+          (this.notice = noPicture
+            ? `${name} plays, but its picture is in a format Realm can't show. Converting it fixes that: ${fix}`
+            : `No sound is coming from ${name}. If it should have sound, it's in a format Realm can't play (often AC3 or DTS in MKV files). Converting just the sound fixes that and keeps the picture as it is: ${fix}`)
+      );
+    };
+    el.addEventListener('timeupdate', check);
   }
 
   @action
@@ -855,6 +1043,10 @@ export class TheaterStore {
       voiceEl,
       film: filmStream,
     };
+    this.joinSeen = false;
+    // no point asking if the answer couldn't reach us
+    const heard =
+      this.hearing === true ? Promise.resolve(true) : this.checkLine();
     this.viewerChannel(dc);
     pc.onconnectionstatechange = () => {
       if (this.joined?.pc !== pc) return;
@@ -876,13 +1068,36 @@ export class TheaterStore {
       return;
     }
     if (this.joined?.id !== id) return;
+    if (!(await heard)) {
+      if (this.joined?.id === id) this.endWatching(DEAF);
+      return;
+    }
+    if (this.joined?.id !== id) return;
     const sdp = pc.localDescription?.sdp ?? '';
-    this.send(host, { offer: { id, sdp, fpr: fingerprint(sdp) } });
+    const sent = await this.send(host, {
+      offer: { id, sdp, fpr: fingerprint(sdp) },
+    });
+    if (!sent) {
+      this.endWatching(
+        `Your ship wouldn't send your request to ${host}. Is Realm still connected to your ship?`
+      );
+      return;
+    }
     this.remember(host);
+    this.seenTimer = setTimeout(() => {
+      this.seenTimer = null;
+      if (this.mode === 'joining' && this.joined?.id === id && !this.joinSeen)
+        runInAction(
+          () =>
+            (this.status = `Asked ${host}, but no word back from their Realm yet. Still waiting…`)
+        );
+    }, SEEN_WAIT_MS);
     this.joinTimer = setTimeout(() => {
       if (this.mode === 'joining' && this.joined?.id === id)
         this.endWatching(
-          `${host} didn't answer. They need Realm open with a Theater open.`
+          this.joinSeen
+            ? `${host} didn't let you in in time. Try again, or ask them to watch for your request.`
+            : `${host}'s Realm never answered. They need Realm open (and connected to their ship) with a Theater open. Quitting and reopening Realm often fixes it.`
         );
     }, JOIN_TIMEOUT_MS);
   }
@@ -890,6 +1105,9 @@ export class TheaterStore {
   private async onAccepted(sdp: string) {
     const j = this.joined;
     if (!j) return;
+    this.joinSeen = true;
+    if (this.seenTimer) clearTimeout(this.seenTimer);
+    this.seenTimer = null;
     runInAction(() => (this.status = `Connecting to ${this.host}…`));
     try {
       await j.pc.setRemoteDescription({ type: 'answer', sdp: stereoOpus(sdp) });
@@ -973,6 +1191,8 @@ export class TheaterStore {
     this.joined = null;
     if (this.joinTimer) clearTimeout(this.joinTimer);
     this.joinTimer = null;
+    if (this.seenTimer) clearTimeout(this.seenTimer);
+    this.seenTimer = null;
     if (j) {
       j.voiceEl.srcObject = null;
       j.dc.onclose = null;
@@ -993,13 +1213,13 @@ export class TheaterStore {
   // ------------------ invitations ------------------ //
 
   @action
-  private onInvite(from: string, sdp: string) {
-    if (!sdp.startsWith(INVITE_SDP)) return;
+  private onInvite(from: string, sdp: string): boolean {
+    if (!sdp.startsWith(INVITE_SDP)) return false;
     let title = '';
     try {
       title = String(JSON.parse(sdp.slice(INVITE_SDP.length)).title ?? '');
     } catch (e) {
-      return;
+      return false;
     }
     const now = Date.now();
     this.invites = [
@@ -1009,6 +1229,7 @@ export class TheaterStore {
       ),
     ];
     notify(`${from} invites you to Theater`, title || 'Watch together');
+    return true;
   }
 
   @action
@@ -1023,9 +1244,12 @@ export class TheaterStore {
   windowOpened() {
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.windowTimer = null;
+    this.windowOpen = true;
+    if (this.ready) this.checkLine();
   }
 
   windowClosed() {
+    this.windowOpen = false;
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.windowTimer = setTimeout(() => {
       this.windowTimer = null;
