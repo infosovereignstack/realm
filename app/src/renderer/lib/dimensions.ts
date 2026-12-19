@@ -76,8 +76,8 @@ export const DEFAULT_APP_WINDOW_DIMENSIONS: Record<string, Dimensions> = {
     height: 800,
   },
   'os-theater': {
-    width: 1120,
-    height: 720,
+    width: 1240,
+    height: 760,
   },
   pet: {
     width: 560,

@@ -11,10 +11,6 @@
 // one video sender (camera or screen take turns on it by replaceTrack),
 // plus the talon-mute / talon-video / talon-adminmute usermessages.
 // Galène doesn't replay usermessages, so ours go again to each newcomer.
-//
-// A movie (Theater) is a second up stream labelled 'video', the label
-// Galène's own client gives a shared file: its sound is the film's, not a
-// voice, so it never takes the place of anyone's microphone.
 import EventsEmitter from 'events';
 import { action, makeObservable, observable, runInAction } from 'mobx';
 
@@ -33,34 +29,6 @@ export const ADMIN_MUTE_KIND = 'talon-adminmute';
 // Realm's own room data (cursors, Notes, etc.), additive like Talon's
 // kinds: other clients ignore a kind they don't know.
 export const REALM_DATA_KIND = 'realm-data';
-// the up stream label for a shared video file (Galène's own)
-export const MOVIE_LABEL = 'video';
-// a movie's video: enough for 1080p, and Galène passes it on as it is
-const MOVIE_VIDEO_BITRATE = 6_000_000;
-const MOVIE_AUDIO_BITRATE = 256_000;
-
-/** Opus in stereo at music rates (Chrome sends mono voice otherwise). */
-const stereoOpus = (sdp: string) => {
-  const m = /a=rtpmap:(\d+) opus\/48000\/2/i.exec(sdp);
-  if (!m) return sdp;
-  const pt = m[1];
-  return sdp.replace(
-    new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`),
-    (_line, params: string) => {
-      const kept = params
-        .split(';')
-        .filter(
-          (p) => !/^(stereo|sprop-stereo|maxaveragebitrate)=/.test(p.trim())
-        );
-      kept.push(
-        'stereo=1',
-        'sprop-stereo=1',
-        `maxaveragebitrate=${MOVIE_AUDIO_BITRATE}`
-      );
-      return `a=fmtp:${pt} ${kept.join(';')}`;
-    }
-  );
-};
 
 let protocolLoading: Promise<void> | null = null;
 
@@ -105,8 +73,6 @@ export class GalenePeer extends EventsEmitter {
   @observable audioStream: MediaStream | null = null;
   @observable videoStream: MediaStream | null = null;
   @observable screenStream: MediaStream | undefined = undefined;
-  // a movie they're showing (Theater), sound and picture together
-  @observable movieStream: MediaStream | null = null;
   analysers: IAudioAnalyser[] = [];
   rooms: Map<string, unknown> = new Map();
   // Galène connection ids behind this ship (two devices = one person)
@@ -202,11 +168,6 @@ export class GalenePeer extends EventsEmitter {
     if (wrapper) wrapper.style.display = on ? 'inline-block' : 'none';
   }
 
-  @action
-  setMovie(stream: MediaStream | null) {
-    this.movieStream = stream;
-  }
-
   retry() {
     this.rejoin();
   }
@@ -221,7 +182,6 @@ export class GalenePeer extends EventsEmitter {
     this.analysers = [];
     document.getElementById(`peer-audio-${this.peerId}`)?.remove();
     this.setVideo(false);
-    this.movieStream = null;
     this.isAudioAttached = false;
     this.isSpeaking = false;
     this.status = 'closed';
@@ -258,9 +218,6 @@ export class GaleneLine {
   private up: any = null;
   private videoSender: RTCRtpSender | null = null;
   private videoOn = false;
-  // Theater: the movie we show, on its own up stream
-  private movie: MediaStream | null = null;
-  private movieUp: any = null;
   private muted = false;
   private joined = false;
   private closed = false;
@@ -341,20 +298,15 @@ export class GaleneLine {
         line.joined = true;
         line.tries = 0;
         this.request({ '': ['audio', 'video'] });
-        if (line.canSpeak) {
-          line.publish();
-          line.publishMovie();
-        }
+        if (line.canSpeak) line.publish();
         line.announce();
       } else if (kind === 'change' && !line.canSpeak && line.up) {
         // an operator took our present permission (moderation)
         line.up.close();
         line.up = null;
         line.videoSender = null;
-        line.closeMovieUp();
       } else if (kind === 'change' && line.canSpeak && !line.up) {
         line.publish();
-        line.publishMovie();
         line.announce();
       }
       line.publishPresence();
@@ -426,30 +378,6 @@ export class GaleneLine {
     };
 
     conn.ondownstream = function (s: any) {
-      if (s.label === MOVIE_LABEL) {
-        // a movie: kept apart from the voices. Chrome decodes Opus in
-        // stereo only when its own answer asks for it, so say so here,
-        // before protocol.js answers the offer.
-        const createAnswer = s.pc.createAnswer.bind(s.pc);
-        s.pc.createAnswer = async (opts?: RTCAnswerOptions) => {
-          const answer = await createAnswer(opts);
-          return { type: answer.type, sdp: stereoOpus(answer.sdp ?? '') };
-        };
-        s.ondowntrack = function (
-          _track: MediaStreamTrack,
-          _tr: RTCRtpTransceiver,
-          stream: MediaStream
-        ) {
-          const username = s.username;
-          if (!username || username === line.ourId) return;
-          line.peerFor(username, s.source).setMovie(s.stream || stream);
-        };
-        s.onclose = function () {
-          const peer = s.username && line.peers.get(s.username);
-          if (peer) peer.setMovie(null);
-        };
-        return;
-      }
       s.ondowntrack = function (
         track: MediaStreamTrack,
         _tr: RTCRtpTransceiver,
@@ -547,93 +475,6 @@ export class GaleneLine {
     this.up = up;
   }
 
-  /**
-   * A movie for the line (Theater), or null to stop. Its tracks may come
-   * later (a video element's captureStream adds them as it plays), so
-   * the senders are made first and take the tracks as they arrive.
-   */
-  shareMovie(stream: MediaStream | null) {
-    if (this.movie && this.movie !== stream) this.movie.onaddtrack = null;
-    this.movie = stream;
-    if (!stream) {
-      this.closeMovieUp();
-      return;
-    }
-    stream.onaddtrack = () => this.fillMovieSenders();
-    if (this.joined && this.canSpeak) this.publishMovie();
-  }
-
-  get isShowingMovie() {
-    return !!this.movie;
-  }
-
-  private publishMovie() {
-    this.closeMovieUp();
-    const movie = this.movie;
-    if (!movie || !this.conn) return;
-    const up = this.conn.newUpStream('realm-movie');
-    up.label = MOVIE_LABEL;
-    up.setStream(movie);
-    const pc: RTCPeerConnection = up.pc;
-    // stereo at music rates, both ways, so Chrome sends the film's sound
-    // as it is and not as a voice
-    const createOffer = pc.createOffer.bind(pc);
-    (pc as any).createOffer = async (opts?: RTCOfferOptions) => {
-      const offer = await createOffer(opts);
-      return { type: offer.type, sdp: stereoOpus(offer.sdp ?? '') };
-    };
-    const setRemote = pc.setRemoteDescription.bind(pc);
-    (pc as any).setRemoteDescription = (d: RTCSessionDescriptionInit) =>
-      setRemote(
-        d && d.type === 'answer' && d.sdp
-          ? { type: d.type, sdp: stereoOpus(d.sdp) }
-          : d
-      );
-    pc.addTransceiver('audio', {
-      direction: 'sendonly',
-      streams: [movie],
-      sendEncodings: [{ maxBitrate: MOVIE_AUDIO_BITRATE }],
-    });
-    pc.addTransceiver('video', {
-      direction: 'sendonly',
-      streams: [movie],
-      sendEncodings: [{ maxBitrate: MOVIE_VIDEO_BITRATE }],
-    });
-    this.movieUp = up;
-    this.fillMovieSenders();
-  }
-
-  /** Put the movie's current tracks on the movie stream's senders. */
-  private fillMovieSenders() {
-    const up = this.movieUp;
-    const movie = this.movie;
-    if (!up || !movie) return;
-    (up.pc as RTCPeerConnection).getTransceivers().forEach((tr) => {
-      const kind = tr.receiver.track?.kind;
-      const track =
-        kind === 'audio'
-          ? movie.getAudioTracks()[0]
-          : kind === 'video'
-          ? movie.getVideoTracks()[0]
-          : undefined;
-      if (!track || tr.sender.track === track) return;
-      if (kind === 'video') track.contentHint = 'motion';
-      else track.contentHint = 'music';
-      tr.sender.replaceTrack(track).catch(() => {});
-    });
-  }
-
-  private closeMovieUp() {
-    const up = this.movieUp;
-    this.movieUp = null;
-    if (!up) return;
-    try {
-      up.close();
-    } catch (e) {
-      // already gone
-    }
-  }
-
   /** Our mic and video state, to everyone or to one newcomer. */
   private announce(dest = '') {
     if (!this.conn || !this.joined) return;
@@ -692,7 +533,6 @@ export class GaleneLine {
     this.joined = false;
     this.up = null;
     this.videoSender = null;
-    this.movieUp = null;
     if (conn) {
       conn.onclose = conn.onerror = conn.onjoined = conn.onuser = null;
       conn.onusermessage = conn.ondownstream = conn.onchat = null;

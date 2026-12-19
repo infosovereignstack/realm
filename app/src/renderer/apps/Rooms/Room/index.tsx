@@ -10,14 +10,12 @@ import {
 } from '@holium/design-system/general';
 
 import { MediaAccess } from 'os/types';
-import { nativeApps } from 'renderer/apps/nativeApps';
 import { useTrayApps } from 'renderer/apps/store';
 import { Badge } from 'renderer/components';
 import { useSound } from 'renderer/lib/sound';
 import { trackEvent } from 'renderer/lib/track';
 import { useAppState } from 'renderer/stores/app.store';
 import { MainIPC } from 'renderer/stores/ipc';
-import { AppType } from 'renderer/stores/models/bazaar.model';
 
 import { useRoomsStore } from '../store/RoomsStoreContext';
 import { RoomChat } from './Chat';
@@ -196,7 +194,10 @@ const RoomPresenter = () => {
                 evt.stopPropagation();
                 // A party line stays on trunk: Leave only leaves it, and
                 // deleting it is in the list's menu.
-                if (!presentRoom.sfu && creator === loggedInAccount?.serverId) {
+                if (
+                  !presentRoom.sfu &&
+                  creator === loggedInAccount?.serverId
+                ) {
                   roomsStore.deleteRoom(rid);
                   roomsApp.setView('list');
                 } else {
@@ -249,16 +250,6 @@ const RoomPresenter = () => {
                 roomsStore.toggleScreenShare(!isScreenSharing);
               }}
             />
-            {presentRoom.kind === 'line' && (
-              <CommButton
-                tooltip="Theater: watch a video together"
-                icon="Theater"
-                onClick={(evt) => {
-                  evt.stopPropagation();
-                  shellStore.openWindow(nativeApps['os-theater'] as AppType);
-                }}
-              />
-            )}
           </Flex>
           <Flex alignItems="center" gap={4}>
             {canShareListen && (
