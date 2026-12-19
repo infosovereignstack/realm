@@ -26,11 +26,11 @@ import { action, makeObservable, observable, runInAction } from 'mobx';
 import type { SignalData } from 'simple-peer';
 
 import type {
-  TrunkHostedRoom,
-  TrunkSfu,
   TrunkEvent,
+  TrunkHostedRoom,
   TrunkIceServer,
   TrunkLine,
+  TrunkSfu,
   TrunkSig,
   TrunkStatus,
   TrunkUpdate,
@@ -42,22 +42,27 @@ import { shipStore } from 'renderer/stores/ship.store';
 import { GaleneLine, GalenePeer, LINE_DROPPED } from './GaleneLine';
 import { LocalPeer } from './LocalPeer';
 import { PeerClass } from './Peer';
-import { DataPacket, DataPacketKind } from './room.types';
+import {
+  DataPacket,
+  DataPacketKind,
+  MovieControl,
+  MovieState,
+} from './room.types';
 import {
   callRid,
   decodeSdp,
   encodeSignal,
   isInitiator,
   lineName,
+  lineOfSpacePath,
   lineRid,
   parseTitle,
+  pathInSpace,
   ridOfRoomSig,
   roomSigId,
   sigId,
-  titleWithPath,
-  lineOfSpacePath,
-  pathInSpace,
   spacePathOfLine,
+  titleWithPath,
 } from './trunkProtocol';
 
 export { callRid, lineRid };
@@ -254,6 +259,18 @@ export class RoomsStore extends EventsEmitter {
   private pendingOffers: Map<string, string> = new Map();
   private ringTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  // Theater: the movie someone in our room shows, as they last told it
+  @observable movie:
+    | (MovieState & { rid: string; host: string; at: number })
+    | null = null;
+  // the movie we show, if we do: its room, and the element that plays it
+  @observable movieRid: string | null = null;
+  @observable movieError: string | null = null;
+  movieEl: HTMLVideoElement | null = null;
+  private movieStream: MediaStream | null = null;
+  private movieUrl: string | null = null;
+  @observable movieTitle = '';
+  private movieTimer: ReturnType<typeof setInterval> | null = null;
   // party lines we're on, and the ones waiting for the host's ticket
   private galene: Map<string, GaleneLine> = new Map();
   private pendingTickets: Map<string, ReturnType<typeof setTimeout>> =
@@ -1099,6 +1116,8 @@ export class RoomsStore extends EventsEmitter {
     const rtype = this.tracking.get(rid);
     this.tracking.delete(rid);
     this.clearPendingTicket(rid);
+    if (this.movieRid === rid) this.stopMovie(false);
+    if (this.movie?.rid === rid) this.movie = null;
     this.galene.get(rid)?.close();
     this.galene.delete(rid);
     this.hangupAllPeers(rid);
@@ -1344,6 +1363,8 @@ export class RoomsStore extends EventsEmitter {
           }),
         onPeerGone: (ship) =>
           runInAction(() => {
+            if (this.movie?.host === ship && this.movie.rid === rid)
+              this.movie = null;
             const p = this.peers.get(ship);
             if (p instanceof GalenePeer) {
               p.removeAllListeners();
@@ -1360,7 +1381,11 @@ export class RoomsStore extends EventsEmitter {
               isRightAligned: from === this.ourId,
             })
           ),
-        onData: (from, data) => this.onDataChannel(rid, from, data),
+        onData: (from, data) =>
+          data.kind === DataPacketKind.MOVIE ||
+          data.kind === DataPacketKind.MOVIE_CONTROL
+            ? this.onMovieData(rid, from, data)
+            : this.onDataChannel(rid, from, data),
         onAdminMuted: (ship, muted) => this.onAdminMuted(rid, ship, muted),
         onEnded: (why) => {
           if (why === LINE_DROPPED) return this.rejoinParty(rid);
@@ -1370,6 +1395,9 @@ export class RoomsStore extends EventsEmitter {
       }
     );
     this.galene.set(rid, line);
+    // back on the line after a drop: the movie we show goes on
+    if (this.movieRid === rid && this.movieStream)
+      line.shareMovie(this.movieStream);
     line
       .connect(this.ourPeer.audioStream ?? null, this.ourPeer.isMuted)
       .then(() => {
@@ -1439,6 +1467,193 @@ export class RoomsStore extends EventsEmitter {
       this.ourPeer.videoStream?.getVideoTracks()[0] ??
       null;
     line.setVideoTrack(track).catch(() => {});
+  }
+
+  // ------------------ Theater (watch together) ------------------ //
+
+  /** Theater works on party lines, which carry the movie. */
+  get canShowMovie() {
+    return this.currentRoom?.kind === 'line' && !!this.currentLine;
+  }
+
+  /** Whoever in our room shows a movie we can see, us excepted. */
+  get movieShower(): GalenePeer | null {
+    const rid = this.currentRid;
+    if (!rid) return null;
+    const room = this.rooms.get(rid);
+    for (const ship of room?.present ?? []) {
+      const p = this.peers.get(ship);
+      if (p instanceof GalenePeer && p.movieStream) return p;
+    }
+    return null;
+  }
+
+  /**
+   * Show a video file to the room. It plays here, in an element the
+   * Theater window shows, and goes to the line as its own stream.
+   */
+  @action
+  async startMovie(file: File) {
+    const rid = this.currentRid;
+    const line = this.currentLine;
+    this.movieError = null;
+    if (!rid || !line) {
+      this.movieError = 'Join a room first. Theater shows a movie to a room.';
+      return;
+    }
+    if (!line.canSpeak) {
+      this.movieError = "You can't show a movie here: an admin muted you.";
+      return;
+    }
+    this.stopMovie(false);
+    const el = document.createElement('video');
+    el.playsInline = true;
+    el.preload = 'auto';
+    const url = URL.createObjectURL(file);
+    el.src = url;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        el.onloadedmetadata = () => resolve();
+        el.onerror = () => reject(new Error('unplayable'));
+      });
+      await el.play();
+    } catch (e) {
+      URL.revokeObjectURL(url);
+      el.removeAttribute('src');
+      runInAction(() => {
+        this.movieError = `Realm can't play ${file.name}. Try an MP4 with H.264 video and AAC sound.`;
+      });
+      return;
+    }
+    const stream: MediaStream = (el as any).captureStream();
+    runInAction(() => {
+      this.movieEl = el;
+      this.movieUrl = url;
+      this.movieStream = stream;
+      this.movieTitle = file.name.replace(/\.[^.]+$/, '');
+      this.movieRid = rid;
+    });
+    line.shareMovie(stream);
+    const tell = () => this.sendMovieState();
+    ['play', 'pause', 'seeked', 'ended', 'ratechange'].forEach((ev) =>
+      el.addEventListener(ev, tell)
+    );
+    this.movieTimer = setInterval(tell, 4000);
+    tell();
+  }
+
+  /** Stop showing our movie; tell the room unless the line is going. */
+  @action
+  stopMovie(tell = true) {
+    const rid = this.movieRid;
+    if (this.movieTimer) clearInterval(this.movieTimer);
+    this.movieTimer = null;
+    if (rid) this.galene.get(rid)?.shareMovie(null);
+    if (tell && rid) {
+      this.sendDataToRoom({
+        path: rid,
+        kind: DataPacketKind.MOVIE,
+        value: {
+          movie: {
+            title: this.movieTitle,
+            playing: false,
+            position: 0,
+            duration: 0,
+            stopped: true,
+          },
+        },
+      });
+    }
+    const el = this.movieEl;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      el.remove();
+    }
+    this.movieStream?.getTracks().forEach((t) => t.stop());
+    if (this.movieUrl) URL.revokeObjectURL(this.movieUrl);
+    this.movieEl = null;
+    this.movieStream = null;
+    this.movieUrl = null;
+    this.movieRid = null;
+  }
+
+  private sendMovieState() {
+    const el = this.movieEl;
+    const rid = this.movieRid;
+    if (!el || !rid) return;
+    this.sendDataToRoom({
+      path: rid,
+      kind: DataPacketKind.MOVIE,
+      value: {
+        movie: {
+          title: this.movieTitle,
+          playing: !el.paused && !el.ended,
+          position: el.currentTime,
+          duration: Number.isFinite(el.duration) ? el.duration : 0,
+        },
+      },
+    });
+  }
+
+  /** Play, pause or jump: ours directly, else ask whoever shows it. */
+  controlMovie(control: MovieControl) {
+    if (this.movieEl) return this.applyMovieControl(control);
+    const rid = this.movie?.rid ?? this.currentRid;
+    if (!rid) return;
+    this.sendDataToRoom({
+      path: rid,
+      kind: DataPacketKind.MOVIE_CONTROL,
+      value: { control },
+    });
+  }
+
+  private applyMovieControl(control: MovieControl) {
+    const el = this.movieEl;
+    if (!el) return;
+    if (control.action === 'play') el.play().catch(() => {});
+    else if (control.action === 'pause') el.pause();
+    else if (
+      control.action === 'seek' &&
+      typeof control.position === 'number' &&
+      Number.isFinite(control.position)
+    ) {
+      el.currentTime = Math.max(
+        0,
+        Math.min(control.position, el.duration || control.position)
+      );
+    }
+  }
+
+  @action
+  onMovieData(rid: string, from: string, data: DataPacket) {
+    if (data.kind === DataPacketKind.MOVIE_CONTROL) {
+      // anyone in the room may play, pause or jump; we show, so we do it
+      if (this.movieRid === rid && data.value?.control)
+        this.applyMovieControl(data.value.control);
+      return;
+    }
+    const m = data.value?.movie;
+    if (!m) return;
+    if (m.stopped) {
+      if (this.movie?.host === from) this.movie = null;
+      return;
+    }
+    this.movie = {
+      title: String(m.title ?? ''),
+      playing: !!m.playing,
+      position: Number(m.position) || 0,
+      duration: Number(m.duration) || 0,
+      rid,
+      host: from,
+      at: Date.now(),
+    };
+  }
+
+  @action
+  clearMovieError() {
+    this.movieError = null;
   }
 
   /**

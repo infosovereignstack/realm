@@ -129,6 +129,16 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
+  'os-theater': {
+    id: 'os-theater',
+    title: 'Theater',
+    type: 'native',
+    color: '#e3e5ec',
+    icon: 'AppIconTheater',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
   pet: {
     id: 'pet',
     title: 'Realm Pet',

@@ -11,6 +11,7 @@ import { Notes } from 'renderer/apps/Notes/Notes';
 import { PetApp } from 'renderer/apps/Pet/PetApp';
 import { StandaloneChatBody } from 'renderer/apps/StandaloneChat/StandaloneChatBody';
 import { SystemApp } from 'renderer/apps/System';
+import { Theater } from 'renderer/apps/Theater/Theater';
 import { TroveApp } from 'renderer/apps/Trove/TroveApp';
 
 export enum NativeAppId {
@@ -24,6 +25,7 @@ export enum NativeAppId {
   Mail = 'os-mail',
   Calendar = 'os-calendar',
   Forum = 'os-forum',
+  Theater = 'os-theater',
 }
 
 export const getNativeAppWindow = {
@@ -68,5 +70,9 @@ export const getNativeAppWindow = {
   'os-forum': {
     titlebar: null,
     view: () => <Forum />,
+  },
+  'os-theater': {
+    titlebar: null,
+    view: () => <Theater />,
   },
 };

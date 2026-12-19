@@ -19,6 +19,9 @@ export enum DataPacketKind {
   SPEAKING_CHANGED = 4,
   SCREENSHARE_CHANGED = 5,
   WEBCAM_CHANGED = 6,
+  // Theater: the shower's playback state, and a viewer's request
+  MOVIE = 7,
+  MOVIE_CONTROL = 8,
   UNRECOGNIZED = -1,
 }
 
@@ -80,8 +83,25 @@ export interface DataPacket {
     multiplayer?: MultiplayerPayload;
     broadcast?: PresenceBroadcast;
     data?: boolean; // Used to toggle screen/cam/mic in Rooms.
+    movie?: MovieState;
+    control?: MovieControl;
   };
 }
+
+/** What the person showing a movie tells the room, every few seconds. */
+export type MovieState = {
+  title: string;
+  playing: boolean;
+  position: number; // seconds
+  duration: number; // seconds
+  stopped?: boolean;
+};
+
+/** A viewer asks the shower to play, pause or jump. */
+export type MovieControl = {
+  action: 'play' | 'pause' | 'seek';
+  position?: number;
+};
 export enum TrackKind {
   Audio = 'audio',
   Video = 'video',
