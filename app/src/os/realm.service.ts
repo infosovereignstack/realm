@@ -247,7 +247,7 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
   // Used in onboarding before a session exists.
   async uploadFile(
     args: FileUploadParams
-  ): Promise<{ Location: string; key: string } | null> {
+  ): Promise<{ Location: string; key: string; error?: string } | null> {
     if (!this.services?.ship) return null;
 
     const credentials = this.services.ship.credentials;
@@ -365,7 +365,8 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
           serverUrl: credentials.url,
           serverCode: credentials.code,
         });
-        log.info('realm.service.ts:', 'onWillRedirect getCookie', cookie);
+        // the cookie is a login: never in the log
+        log.info('realm.service.ts:', 'onWillRedirect got a cookie:', !!cookie);
         if (!cookie) {
           log.error('realm.service.ts:', 'Could not fetch a new cookie!');
           // TODO show feedback to user

@@ -6,19 +6,15 @@ import AbstractDataAccess, {
 } from '../../abstract.db';
 import { APIConnection } from '../../api';
 import { CHAT_TABLES } from './chat.schema';
-import {
-  ChatUpdateTypes,
-  MessagesRow,
-  PathsRow,
-  PeersRow,
-} from './chat.types';
+import { ChatUpdateTypes, MessagesRow, PathsRow, PeersRow } from './chat.types';
 import {
   authorOf,
-  CHAT_PATH_SQL,
   channelPath,
+  CHAT_PATH_SQL,
   CiteRef,
   clubPath,
   dmPath,
+  isShownNest,
   localId,
   messageRows,
   pathRow,
@@ -141,6 +137,12 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     `);
   }
 
+  /** A channel's path, if it's one of ours (for %activity's sources). */
+  channelPathOf(nest: string): string | null {
+    const group = this.nestGroup.get(nest);
+    return group ? channelPath(group, nest) : null;
+  }
+
   private async _scry(app: string, path: string): Promise<any> {
     try {
       return await APIConnection.getInstance().conduit.scry({ app, path });
@@ -186,7 +188,8 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
       this._ensureDm(path, sig(ship), now);
     }
 
-    const clubs: Record<string, any> = (await this._scry('chat', '/clubs')) ?? {};
+    const clubs: Record<string, any> =
+      (await this._scry('chat', '/clubs')) ?? {};
     for (const [id, club] of Object.entries(clubs)) {
       const path = clubPath(id);
       seen.add(path);
@@ -196,15 +199,22 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     let groups: Record<string, any> | undefined;
     // The light lists leave out every group's members, which we don't use
     // and which in big groups is most of the work.
-    for (const p of ['/v2/light/groups', '/v1/light/groups', '/groups/light', '/v3/groups']) {
+    for (const p of [
+      '/v2/light/groups',
+      '/v1/light/groups',
+      '/groups/light',
+      '/v3/groups',
+    ]) {
       groups = await this._scry('groups', p);
       if (groups && typeof groups === 'object') break;
     }
     for (const [flag, group] of Object.entries(groups ?? {})) {
       const host = flag.split('/')[0];
       const groupTitle = group?.meta?.title || flag;
-      for (const [nest, channel] of Object.entries<any>(group?.channels ?? {})) {
-        if (!nest.startsWith('chat/')) continue;
+      for (const [nest, channel] of Object.entries<any>(
+        group?.channels ?? {}
+      )) {
+        if (!isShownNest(nest)) continue;
         this.nestGroup.set(nest, flag);
         const path = channelPath(flag, nest);
         seen.add(path);
@@ -226,7 +236,9 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
         );
         this._insertPeers([
           peerRow(path, host, 'host', now),
-          ...(host === this.our ? [] : [peerRow(path, this.our, 'member', now)]),
+          ...(host === this.our
+            ? []
+            : [peerRow(path, this.our, 'member', now)]),
         ]);
       }
     }
@@ -236,7 +248,10 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     for (const [nest, channel] of Object.entries<any>(channels ?? {})) {
       const group = this.nestGroup.get(nest);
       if (!group || !Array.isArray(channel?.order)) continue;
-      this._setPins(channelPath(group, nest), channel.order.slice(0, 1).map(undot));
+      this._setPins(
+        channelPath(group, nest),
+        channel.order.slice(0, 1).map(undot)
+      );
     }
 
     // Conversations we have left, or groups we are no longer in.
@@ -305,7 +320,9 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
   private _upsertPath(row: PathsRow) {
     if (!this.db?.open) return;
     const old: any = this.db
-      .prepare(`SELECT pins, created_at FROM ${CHAT_TABLES.PATHS} WHERE path = ?`)
+      .prepare(
+        `SELECT pins, created_at FROM ${CHAT_TABLES.PATHS} WHERE path = ?`
+      )
       .get(row.path);
     if (old) {
       (row as any).pins = old.pins ? JSON.parse(old.pins) : [];
@@ -442,8 +459,10 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     const app = isChannel ? 'channels' : 'chat';
     const key = isChannel ? 'posts' : 'writs';
     const tail = (v: string) => {
-      if (whom.kind === 'dm') return `/${v}/dm/${whom.ship}/writs/newest/${count}/heavy`;
-      if (whom.kind === 'club') return `/${v}/club/${whom.id}/writs/newest/${count}/heavy`;
+      if (whom.kind === 'dm')
+        return `/${v}/dm/${whom.ship}/writs/newest/${count}/heavy`;
+      if (whom.kind === 'club')
+        return `/${v}/club/${whom.id}/writs/newest/${count}/heavy`;
       return `/${v}/${whom.nest}/posts/newest/${count}/post`;
     };
     const known = this.historyVersion.get(key);
@@ -514,7 +533,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
       msgId,
       essayJson,
       this._citedId(path, cite),
-      edited || !!post.revision && post.revision !== '0'
+      edited || (!!post.revision && post.revision !== '0')
     );
     if (!isNew) this._deleteMessagesRow(msgId);
     this._insertMessages(rows);
@@ -530,7 +549,12 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     return { msgId, added };
   }
 
-  private _insertThreadReply(path: string, parentId: string, rid: string, rEssay: any) {
+  private _insertThreadReply(
+    path: string,
+    parentId: string,
+    rid: string,
+    rEssay: any
+  ) {
     const rows = messageRows(path, rid, rEssay, { path, 'msg-id': parentId });
     rows.forEach((r: any) => {
       r.metadata = { ...r.metadata, 'thread-parent': parentId };
@@ -550,7 +574,9 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     const now = Date.now();
     const rows = Object.entries(reacts)
       .filter(([, emoji]) => typeof emoji === 'string')
-      .map(([author, emoji]) => reactRow(path, msgId, author, emoji as string, now));
+      .map(([author, emoji]) =>
+        reactRow(path, msgId, author, emoji as string, now)
+      );
     if (rows.length) this._insertMessages(rows);
   }
 
@@ -567,10 +593,18 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
         `DELETE FROM ${CHAT_TABLES.MESSAGES} WHERE content_type = 'react' AND json_extract(reply_to, '$."msg-id"') = ?`
       )
       .run(msgId);
-    this.sendUpdate({ type: 'message-deleted', payload: { path, 'msg-id': msgId } });
+    this.sendUpdate({
+      type: 'message-deleted',
+      payload: { path, 'msg-id': msgId },
+    });
   }
 
-  private _addReact(path: string, msgId: string, author: string, react: string) {
+  private _addReact(
+    path: string,
+    msgId: string,
+    author: string,
+    react: string
+  ) {
     if (!this.db?.open) return;
     const id = reactId(msgId, author);
     this._deleteMessagesRow(id);
@@ -634,7 +668,7 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
   private _onChannelEvent(data: any) {
     const nest: string | undefined = data?.nest;
     const response = data?.response;
-    if (!nest?.startsWith('chat/') || !response) return;
+    if (!nest || !isShownNest(nest) || !response) return;
     const group = this.nestGroup.get(nest);
     if (!group) {
       this._unknownNest(nest);
@@ -644,7 +678,10 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     const path = channelPath(group, nest);
 
     if (Array.isArray(response.order)) {
-      this.setPinnedMessageLocally(path, response.order[0] ? undot(response.order[0]) : null);
+      this.setPinnedMessageLocally(
+        path,
+        response.order[0] ? undot(response.order[0]) : null
+      );
       return;
     }
     const wrap = response.post;
@@ -667,11 +704,15 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
       }
     } else if (rPost.essay) {
       const existing: any = this.db
-        ?.prepare(`SELECT reply_to FROM ${CHAT_TABLES.MESSAGES} WHERE msg_id = ? LIMIT 1`)
+        ?.prepare(
+          `SELECT reply_to FROM ${CHAT_TABLES.MESSAGES} WHERE msg_id = ? LIMIT 1`
+        )
         .get(msgId);
       const replyTo = existing?.reply_to ? JSON.parse(existing.reply_to) : null;
       this._deleteMessagesRow(msgId);
-      this._insertMessages(messageRows(path, msgId, rPost.essay, replyTo, true));
+      this._insertMessages(
+        messageRows(path, msgId, rPost.essay, replyTo, true)
+      );
       const msg = this.getChatMessage(msgId);
       if (msg) this.sendUpdate({ type: 'message-edited', payload: msg });
     } else if (rPost.reacts) {
@@ -794,7 +835,10 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             WITH realm_chat as (
                 SELECT *
                 FROM ${CHAT_TABLES.MESSAGES}
-                WHERE ${CHAT_PATH_SQL('path')} AND content_type != 'react' AND content_type != 'status'
+                WHERE ${CHAT_PATH_SQL(
+                  'path'
+                )} AND content_type != 'react' AND content_type != 'status'
+                  AND json_extract(metadata, '$."thread-parent"') IS NULL
                 ORDER BY msg_part_id, created_at DESC
             )
             SELECT
@@ -934,7 +978,10 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             WITH realm_chat as (
                 SELECT *
                 FROM ${CHAT_TABLES.MESSAGES}
-                WHERE ${CHAT_PATH_SQL('path')} AND content_type != 'react' AND content_type != 'status'
+                WHERE ${CHAT_PATH_SQL(
+                  'path'
+                )} AND content_type != 'react' AND content_type != 'status'
+                  AND json_extract(metadata, '$."thread-parent"') IS NULL
                 ORDER BY msg_part_id, created_at DESC
             )
             SELECT
@@ -1034,14 +1081,31 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
     return rows[0];
   }
 
+  /** A conversation's messages; thread replies wait in their threads (getThread). */
   getChatLog(path: string, _params?: { start: number; amount: number }) {
+    return this._chatLog(
+      path,
+      `AND json_extract(metadata, '$."thread-parent"') IS NULL`
+    );
+  }
+
+  /** A thread's replies, oldest first. */
+  getThread(path: string, parentId: string) {
+    return this._chatLog(
+      path,
+      `AND json_extract(metadata, '$."thread-parent"') = ?`,
+      parentId
+    );
+  }
+
+  private _chatLog(path: string, filter: string, ...args: string[]) {
     if (!this.db?.open) return;
     const query = this.db.prepare(`
       WITH formed_fragments AS (
         WITH realm_chat as (
             SELECT *
             FROM ${CHAT_TABLES.MESSAGES}
-            WHERE path = ? AND content_type != 'react'
+            WHERE path = ? AND content_type != 'react' ${filter}
             ORDER BY msg_part_id, created_at DESC
         )
         SELECT
@@ -1074,6 +1138,16 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
             FROM ${CHAT_TABLES.MESSAGES} msgs
             WHERE content_type = 'react'
             GROUP BY reply_msg_id
+        ),
+        threads AS (
+            SELECT
+              json_extract(metadata, '$."thread-parent"') parent_id,
+              COUNT(DISTINCT msg_id) thread_count,
+              MAX(created_at) thread_last
+            FROM ${CHAT_TABLES.MESSAGES}
+            WHERE path = ? AND content_type != 'react'
+              AND json_extract(metadata, '$."thread-parent"') IS NOT NULL
+            GROUP BY parent_id
         )
         SELECT
           formed_fragments.path,
@@ -1089,13 +1163,16 @@ export class ChatDB extends AbstractDataAccess<ChatRow, ChatUpdateTypes> {
           END reactions,
           MAX(formed_fragments.created_at) createdAt,
           MAX(formed_fragments.updated_at) updatedAt,
-          MAX(formed_fragments.expires_at) expiresAt
+          MAX(formed_fragments.expires_at) expiresAt,
+          MAX(threads.thread_count) threadCount,
+          MAX(threads.thread_last) threadLast
         FROM formed_fragments
         LEFT OUTER JOIN reactions ON reactions.reply_msg_id = formed_fragments.msg_id
+        LEFT OUTER JOIN threads ON threads.parent_id = formed_fragments.msg_id
         GROUP BY formed_fragments.msg_id
         ORDER BY createdAt;
     `);
-    const result: any = query.all(path);
+    const result: any = query.all(path, ...args, path);
     return result.map((row: any) => {
       return {
         ...row,

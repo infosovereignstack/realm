@@ -51,6 +51,15 @@ import {
   TabWrapper,
 } from './renderFragment.styles';
 
+/**
+ * How a tagged ship is shown: the app sets this so a tag reads as the
+ * name the user knows them by (@Nickname), falling back to the @p.
+ */
+let shipLabel: (patp: string) => string = (patp) => patp;
+export const setShipLabel = (f: (patp: string) => string) => {
+  shipLabel = f;
+};
+
 export const renderFragment = (
   id: string,
   fragment: FragmentType,
@@ -135,8 +144,13 @@ export const renderFragment = (
       );
     case 'ship':
       return (
-        <FragmentShip id={id} key={index} className="fragment-ship">
-          {(fragment as FragmentShipType).ship}
+        <FragmentShip
+          id={id}
+          key={index}
+          className="fragment-ship"
+          title={(fragment as FragmentShipType).ship}
+        >
+          {shipLabel((fragment as FragmentShipType).ship)}
         </FragmentShip>
       );
 

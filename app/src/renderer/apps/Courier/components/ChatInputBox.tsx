@@ -2,11 +2,16 @@ import {
   ClipboardEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
 
-import { ChatInput } from '@holium/design-system/blocks';
+import {
+  ChatInput,
+  MentionCandidate,
+  setShipLabel,
+} from '@holium/design-system/blocks';
 import { Box } from '@holium/design-system/general';
 
 import { FileUploadParams } from 'os/services/ship/ship.service';
@@ -14,6 +19,7 @@ import { useFileUpload } from 'renderer/lib/useFileUpload';
 import { IuseStorage } from 'renderer/lib/useStorage';
 import { ShipIPC } from 'renderer/stores/ipc';
 import { ChatMessageType } from 'renderer/stores/models/chat.model';
+import { useShipStore } from 'renderer/stores/ship.store';
 
 type CourierInputProps = {
   replyTo?: any;
@@ -41,6 +47,8 @@ export const ChatInputBox = ({
   onAttachmentChange,
 }: CourierInputProps) => {
   const [isFocused, setIsFocused] = useState(false);
+
+  const mentions = useMentionCandidates();
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string>();
 
@@ -67,10 +75,15 @@ export const ChatInputBox = ({
       try {
         const data = await ShipIPC.uploadFileAnon(params);
         if (!data) throw new Error('Failed upload, please try again.');
+        if (data.error) throw new Error(data.error);
 
         setAttachment([...attachments, data.Location]);
       } catch (e: string | any) {
-        setUploadError(e);
+        setUploadError(
+          typeof e === 'string'
+            ? e
+            : e?.message || 'Failed upload, please try again.'
+        );
       } finally {
         setIsUploading(false);
       }
@@ -168,7 +181,42 @@ export const ChatInputBox = ({
         onCancelEdit={onCancelEdit}
         onCancelReply={onCancelReply}
         onBlur={() => setIsFocused(false)}
+        mentions={mentions}
       />
     </Box>
   );
 };
+
+/**
+ * Who can be tagged in the open chat: its members first, then everyone
+ * known. Also makes tags read as the name the user knows someone by.
+ */
+export function useMentionCandidates(): MentionCandidate[] {
+  const { chatStore, friends } = useShipStore();
+  useEffect(() => {
+    setShipLabel((patp) => {
+      const nick = friends.getContactAvatarMetadata(patp).nickname;
+      return nick ? `@${nick}` : patp;
+    });
+  }, []);
+  const chat = chatStore.selectedChat;
+  return useMemo<MentionCandidate[]>(() => {
+    const our = window.ship;
+    const seen = new Set<string>();
+    const out: MentionCandidate[] = [];
+    const add = (patp: string) => {
+      if (!patp || patp === our || seen.has(patp)) return;
+      seen.add(patp);
+      const c = friends.getContactAvatarMetadata(patp);
+      out.push({
+        patp,
+        nickname: c.nickname || undefined,
+        avatar: c.avatar || undefined,
+        color: c.color,
+      });
+    };
+    chat?.peers.forEach((p) => add(p.ship));
+    friends.all.forEach((f) => add(f.patp));
+    return out;
+  }, [chat?.path, chat?.peers.length, friends.all.length]);
+}

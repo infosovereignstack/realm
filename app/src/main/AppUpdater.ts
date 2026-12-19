@@ -20,11 +20,11 @@
  * latest-mac.yml and the zip, and start Realm with
  * REALM_UPDATE_FEED=http://127.0.0.1:<port>.
  */
-import { spawn } from 'child_process';
-import crypto from 'crypto';
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import log from 'electron-log';
 import { autoUpdater, UpdateInfo } from 'electron-updater';
+import { spawn } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -260,7 +260,8 @@ class AppUpdater {
     const zip = path.join(stage, 'update.zip');
 
     const res = await net.fetch(url);
-    if (!res.ok || !res.body) throw new Error(`Download failed (${res.status}).`);
+    if (!res.ok || !res.body)
+      throw new Error(`Download failed (${res.status}).`);
     const total = Number(res.headers.get('content-length')) || file.size || 0;
     const hash = crypto.createHash('sha512');
     const out = fs.createWriteStream(zip);
@@ -367,3 +368,17 @@ ipcMain.handle('app:check-for-updates', (event) => {
 ipcMain.handle('app:pending-update', () => updater?.pending ?? null);
 ipcMain.handle('app:start-update', () => updater?.start());
 ipcMain.handle('app:version', () => app.getVersion());
+/** The computer, for a complaint: e.g. "macOS 15.6 (arm64)". */
+ipcMain.handle('app:system', () => {
+  const names: Record<string, string> = {
+    darwin: 'macOS',
+    win32: 'Windows',
+    linux: 'Linux',
+  };
+  const os = names[process.platform] ?? process.platform;
+  const release =
+    process.platform === 'darwin'
+      ? process.getSystemVersion()
+      : require('os').release();
+  return `${os} ${release} (${process.arch})`;
+});

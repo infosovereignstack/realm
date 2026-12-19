@@ -21,10 +21,23 @@ export const AddIdentityStep = ({ setStep }: StepProps) => {
   };
 
   const onNext = async (
-    serverId: string,
-    serverUrl: string,
+    typedId: string,
+    typedUrl: string,
     serverCode: string
   ) => {
+    // training wheels: find the ship at what was typed (localhost:8080,
+    // a missing http://, a trailing / or a path), and use its own name
+    const found = await OnboardingIPC.findShip(typedUrl, typedId);
+    if ('error' in found) throw new Error(found.error);
+    const bare = (s: string) => s.trim().toLowerCase().replace(/^~/, '');
+    if (bare(typedId) !== bare(found.ship))
+      throw new Error(
+        `The ship at ${found.url} is ${found.ship}, not ~${bare(
+          typedId
+        )}. Check the ID, or the address's port if you run more than one ship.`
+      );
+    const serverId = found.ship;
+    const serverUrl = found.url;
     const sanitizedCookie = await OnboardingIPC.getCookieAndOpenConduit({
       serverId,
       serverUrl,

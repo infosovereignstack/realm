@@ -1,10 +1,15 @@
 import { observer } from 'mobx-react';
 
-import { Flex } from '@holium/design-system/general';
+import { Flex, Text } from '@holium/design-system/general';
 import { CheckBox, RadioGroup } from '@holium/design-system/inputs';
 
 import { useAppState } from 'renderer/stores/app.store';
 import { useShipStore } from 'renderer/stores/ship.store';
+import {
+  REACH_AFTER,
+  reachLabel,
+  reachSettings,
+} from 'renderer/system/desktop/ReachAlarm';
 
 import { SettingControl } from '../components/SettingControl';
 import { SettingPane } from '../components/SettingPane';
@@ -13,7 +18,6 @@ import { SettingTitle } from '../components/SettingTitle';
 import { PermissionsSection } from './sections/PermissionsSection';
 import { SystemMouseSection } from './sections/SystemMouseSection/SystemMouseSection';
 // import { useShipStore } from 'renderer/stores/ship.store';
-
 
 // const StatusIndicator = styled.div<{ isSubscribed: boolean }>`
 //   width: 8px;
@@ -27,7 +31,6 @@ const SystemPanelPresenter = () => {
   const { settingsStore } = useShipStore();
   const { shellStore } = useAppState();
   // const { bazaarStore, friends, spacesStore, bulletinStore } = useShipStore();
-
 
   // const apps: any = [
   // {
@@ -108,6 +111,59 @@ const SystemPanelPresenter = () => {
               </Flex>
             </SettingControl>
           </>
+        }
+      />
+      <SettingSection
+        title="Unable to reach ship"
+        body={
+          <SettingControl label="Notify me">
+            <Flex flexDirection="column" gap={8}>
+              <CheckBox
+                label="When Realm has been out of touch with my ship for a while."
+                isChecked={reachSettings.on}
+                onChange={() => reachSettings.set({ on: !reachSettings.on })}
+              />
+              <Flex
+                pl={24}
+                flexDirection="column"
+                gap={8}
+                style={{
+                  opacity: reachSettings.on ? 1 : 0.4,
+                  pointerEvents: reachSettings.on ? 'auto' : 'none',
+                }}
+              >
+                <Flex alignItems="center" gap={8}>
+                  <Text.Custom fontSize={2}>After</Text.Custom>
+                  <select
+                    value={reachSettings.minutes}
+                    onChange={(e) =>
+                      reachSettings.set({ minutes: Number(e.target.value) })
+                    }
+                    style={{
+                      background: 'rgba(var(--rlm-input-rgba))',
+                      color: 'rgba(var(--rlm-text-rgba))',
+                      border: '1px solid rgba(var(--rlm-border-rgba))',
+                      borderRadius: 6,
+                      padding: '4px 6px',
+                    }}
+                  >
+                    {REACH_AFTER.map((m) => (
+                      <option key={m} value={m}>
+                        {reachLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </Flex>
+                <CheckBox
+                  label="Play an alarm until I click the notification or Realm reconnects."
+                  isChecked={reachSettings.alarm}
+                  onChange={() =>
+                    reachSettings.set({ alarm: !reachSettings.alarm })
+                  }
+                />
+              </Flex>
+            </Flex>
+          </SettingControl>
         }
       />
       <SettingSection

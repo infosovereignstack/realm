@@ -51,7 +51,11 @@ export type InboxEntry =
 export const chatActivity = (chat: ChatModelType) =>
   chat.lastMessage?.createdAt || Number(chat.metadata.timestamp) || 0;
 
-const savedSetting = <T extends string>(key: string, allowed: T[], fallback: T) => {
+const savedSetting = <T extends string>(
+  key: string,
+  allowed: T[],
+  fallback: T
+) => {
   try {
     const value = localStorage.getItem(key) as T | null;
     return value && allowed.includes(value) ? value : fallback;
@@ -64,11 +68,21 @@ export const ChatStore = types
   .model('ChatStore', {
     chatSort: types.optional(
       types.enumeration<ChatSort>(['activity', 'alpha']),
-      () => savedSetting<ChatSort>('realm.chat.sort', ['activity', 'alpha'], 'activity')
+      () =>
+        savedSetting<ChatSort>(
+          'realm.chat.sort',
+          ['activity', 'alpha'],
+          'activity'
+        )
     ),
     chatFilter: types.optional(
       types.enumeration<ChatFilter>(['all', 'dms', 'groups']),
-      () => savedSetting<ChatFilter>('realm.chat.filter', ['all', 'dms', 'groups'], 'all')
+      () =>
+        savedSetting<ChatFilter>(
+          'realm.chat.filter',
+          ['all', 'dms', 'groups'],
+          'all'
+        )
     ),
     // The group whose channels the inbox is showing, by its space path.
     openGroup: types.maybe(types.string),
@@ -136,7 +150,10 @@ export const ChatStore = types
         });
       });
       const title = (e: InboxEntry) =>
-        (e.kind === 'group' ? e.title : e.chat.metadata.title || '').toLowerCase();
+        (e.kind === 'group'
+          ? e.title
+          : e.chat.metadata.title || ''
+        ).toLowerCase();
       const isPinned = (e: InboxEntry) =>
         e.kind === 'group'
           ? e.channels.some((c) => pinned(c.path))
@@ -153,14 +170,17 @@ export const ChatStore = types
       return self.inbox
         .filter(
           (chat: ChatModelType) =>
-            chat.type === 'space' && (chat.metadata.space || chat.path) === self.openGroup
+            chat.type === 'space' &&
+            (chat.metadata.space || chat.path) === self.openGroup
         )
         .sort((a: ChatModelType, b: ChatModelType) => {
           const pa = self.pinnedChats.includes(a.path);
           const pb = self.pinnedChats.includes(b.path);
           if (pa !== pb) return pa ? -1 : 1;
           if (self.chatSort === 'alpha') {
-            return (a.metadata.title || '').localeCompare(b.metadata.title || '');
+            return (a.metadata.title || '').localeCompare(
+              b.metadata.title || ''
+            );
           }
           return chatActivity(b) - chatActivity(a);
         });
@@ -285,6 +305,7 @@ export const ChatStore = types
       }
 
       self.inboxInitLoader.set('loaded');
+      refreshUnreadsSoon(0);
 
       return self.inbox;
     }),
@@ -315,6 +336,7 @@ export const ChatStore = types
       }
 
       self.inboxLoader.set('loaded');
+      refreshUnreadsSoon(0);
     }),
     findChatDM: flow(function* (peer: string, our: string) {
       // find the DM, if exists, where it's only ourselves and the peer
@@ -346,6 +368,7 @@ export const ChatStore = types
       if (subroute === 'inbox') {
         self.selectedChat = undefined;
         self.inbox = yield ChatIPC.getChatList();
+        refreshUnreadsSoon(0);
       }
       self.subroute = subroute;
     }),
@@ -447,6 +470,7 @@ export const ChatStore = types
     },
     refreshInbox: flow(function* () {
       self.inbox = yield ChatIPC.getChatList();
+      refreshUnreadsSoon();
     }),
     updateStandaloneChatTheme() {
       const selectedChat = self.selectedChat;
@@ -524,6 +548,7 @@ ChatIPC.onUpdate(({ type, payload }: ChatUpdateTypes) => {
     selectedChat.removeMessage(payload['msg-id']);
   }
   if (type === 'message-received') {
+    refreshUnreadsSoon();
     const selectedChat = shipStore.chatStore.inbox.find(
       (chat) => chat.path === payload.path
     );
@@ -557,3 +582,19 @@ ChatIPC.onUpdate(({ type, payload }: ChatUpdateTypes) => {
     selectedChat.onPeerDeleted(payload.ship);
   }
 });
+
+// Unread counts come from Tlon's %activity: read again shortly after
+// messages arrive (a burst is one read)
+let unreadTimer: ReturnType<typeof setTimeout> | null = null;
+function refreshUnreadsSoon(ms = 800) {
+  if (unreadTimer) clearTimeout(unreadTimer);
+  unreadTimer = setTimeout(async () => {
+    unreadTimer = null;
+    try {
+      const counts = await ChatIPC.getUnreads();
+      if (counts) shipStore.notifStore.setChatUnreads(counts);
+    } catch (e) {
+      // keep what we had
+    }
+  }, ms);
+}

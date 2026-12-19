@@ -37,7 +37,7 @@ export const AddIdentityDialogBody = () => {
         <FormField
           name="url"
           type="text"
-          placeholder="https://my-server.host.com"
+          placeholder="sampel-palnet.startram.io or localhost:8080"
           isError={Boolean(errors.url)}
         />
       </Flex>

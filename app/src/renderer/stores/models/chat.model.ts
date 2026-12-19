@@ -151,6 +151,9 @@ export const ChatMessage = types
     updatedAt: types.number,
     expiresAt: types.maybeNull(types.number),
     reactions: types.optional(types.array(ReactionModel), []),
+    // its thread: how many replies, and when the newest came
+    threadCount: types.optional(types.maybeNull(types.number), null),
+    threadLast: types.optional(types.maybeNull(types.number), null),
     // ui state
     pending: types.optional(types.boolean, false),
     error: types.maybe(types.string),
@@ -166,6 +169,10 @@ export const ChatMessage = types
     },
     setError(error: string) {
       self.error = error;
+    },
+    addThreadReply(at: number) {
+      self.threadCount = (self.threadCount ?? 0) + 1;
+      self.threadLast = Math.max(self.threadLast ?? 0, at);
     },
     updateContents(contents: any, updatedAt: number) {
       self.contents = contents;
@@ -247,6 +254,10 @@ export const Chat = types
     our: types.maybe(types.string),
     isReacting: types.maybe(types.string),
     lastFetch: types.maybeNull(types.number),
+    // the thread open over the chat (its parent message's id), and a count
+    // that goes up as replies arrive, for the thread view to read again
+    threadParentId: types.optional(types.maybeNull(types.string), null),
+    threadTick: types.optional(types.number, 0),
   })
   .views((self) => ({
     get pinnedChatMessage() {
@@ -359,7 +370,24 @@ export const Chat = types
         console.error(error);
       }
     }),
+    openThread(parentId: string) {
+      self.threadParentId = parentId;
+    },
+    closeThread() {
+      self.threadParentId = null;
+    },
     addMessage(message: ChatMessageType) {
+      // a reply in a thread: counted on its parent, shown in the thread
+      const parent = (message.contents?.[0] as any)?.metadata?.[
+        'thread-parent'
+      ];
+      if (parent) {
+        self.messages
+          .find((m) => m.id === parent)
+          ?.addThreadReply(message.createdAt);
+        self.threadTick += 1;
+        return;
+      }
       if (Object.keys(message.contents[0])[0] === 'react') {
         const msg = self.messages.find((m) => m.id === message.replyToMsgId);
         if (msg)
@@ -431,6 +459,7 @@ export const Chat = types
       }
     }),
     removeMessage(messageId: string) {
+      if (self.threadParentId) self.threadTick += 1;
       const message = self.messages.find((m) => m.id === messageId);
       if (!message) return;
       self.messages.remove(message);

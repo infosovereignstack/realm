@@ -29,7 +29,17 @@ export type Whom =
   | { kind: 'channel'; nest: string; group: string };
 
 export const CHAT_PATH_SQL = (col: string) =>
-  `(${col} LIKE '/dm/%' OR ${col} LIKE '/club/%' OR ${col} LIKE '/spaces/%/chats/chat/%')`;
+  `(${col} LIKE '/dm/%' OR ${col} LIKE '/club/%' OR ${col} LIKE '/spaces/%/chats/chat/%' OR ${col} LIKE '/spaces/%/chats/heap/%' OR ${col} LIKE '/spaces/%/chats/diary/%')`;
+
+/** The channels Realm shows: chats, galleries (heap) and notebooks (diary). */
+export const isShownNest = (nest?: string) =>
+  !!nest && /^(chat|heap|diary)\//.test(nest);
+
+/** A path's channel kind, if it is a gallery or notebook. */
+export const boardKindOf = (path: string): 'heap' | 'diary' | null => {
+  const m = path.match(/\/chats\/(heap|diary)\//);
+  return m ? (m[1] as 'heap' | 'diary') : null;
+};
 
 export const sig = (ship: string) => (ship.startsWith('~') ? ship : `~${ship}`);
 
@@ -200,9 +210,11 @@ function inlinesToFragments(
     else if ('link' in inline) out.push({ link: inline.link.href });
     else if ('blockquote' in inline)
       out.push({ blockquote: inlineText(inline.blockquote) });
-    else if ('tag' in inline) out.push(styledFragment(`#${inline.tag}`, styles));
+    else if ('tag' in inline)
+      out.push(styledFragment(`#${inline.tag}`, styles));
     else if ('bold' in inline || 'italics' in inline || 'strike' in inline) {
-      const key = 'bold' in inline ? 'bold' : 'italics' in inline ? 'italics' : 'strike';
+      const key =
+        'bold' in inline ? 'bold' : 'italics' in inline ? 'italics' : 'strike';
       const next = new Set(styles);
       next.add(key[0]);
       inlinesToFragments(inline[key], out, next);
@@ -366,14 +378,43 @@ export function fragmentsToStory(
   return story;
 }
 
-export function essay(story: any[], author: string, sentMs: number) {
+export function essay(
+  story: any[],
+  author: string,
+  sentMs: number,
+  kind: '/chat' | '/heap' | '/diary' = '/chat',
+  meta: { title?: string; image?: string } | null = null
+) {
   return {
     content: story,
     author: sig(author),
     sent: sentMs,
-    kind: '/chat',
-    meta: null,
+    kind,
+    meta:
+      kind === '/diary' || meta?.title || meta?.image
+        ? {
+            title: meta?.title ?? '',
+            description: '',
+            image: meta?.image ?? '',
+            cover: '',
+          }
+        : null,
     blob: null,
+  };
+}
+
+/** A gallery item's or note's title and cover: meta now, kind-data on older ships. */
+export function boardMetaOf(e: any): { title?: string; image?: string } {
+  const kd = e?.['kind-data'];
+  const title: string =
+    e?.meta?.title ||
+    kd?.diary?.title ||
+    (typeof kd?.heap === 'string' ? kd.heap : '') ||
+    '';
+  const image: string = e?.meta?.image || kd?.diary?.image || '';
+  return {
+    ...(title ? { title } : {}),
+    ...(image ? { image } : {}),
   };
 }
 
@@ -393,8 +434,11 @@ export function messageRows(
   const { fragments } = storyToFragments(essayJson?.content ?? []);
   const sent = Number(essayJson?.sent) || Date.now();
   const sender = sig(authorOf(essayJson?.author));
+  // a note's title and cover ride on its first part
+  const board = boardMetaOf(essayJson);
   return fragments.map((frag, i) => {
-    const { metadata, ...content } = frag;
+    const { metadata: partMeta, ...content } = frag;
+    const metadata = i === 0 ? { ...(partMeta ?? {}), ...board } : partMeta;
     const [type, data] = Object.entries(content)[0];
     return {
       path,

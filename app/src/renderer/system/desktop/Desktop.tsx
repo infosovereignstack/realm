@@ -2,7 +2,9 @@ import { Bottom, Fill, Layer } from 'react-spaces';
 import { observer } from 'mobx-react';
 
 import { DesktopPet } from 'renderer/apps/Pet/DesktopPet';
+import { IncomingCall } from 'renderer/apps/Rooms/IncomingCall';
 import { useAppState } from 'renderer/stores/app.store';
+import { ReachAlarm } from 'renderer/system/desktop/ReachAlarm';
 
 import { AppWindowManager } from './AppWindowManager';
 import { HomePane } from './components/Home/HomePane';
@@ -43,6 +45,8 @@ const DesktopPresenter = () => {
         </Bottom>
       </Layer>
       <DesktopPet />
+      <IncomingCall />
+      <ReachAlarm />
     </Fill>
   );
 };

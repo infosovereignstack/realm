@@ -785,7 +785,8 @@ export class Conduit extends EventEmitter {
         //   console.log('Error', err.message);
         // }
         // console.log(err.config);
-        log.info('403 [stale connection] refreshing cookie => %o', this.code);
+        // the access code is a secret: never in the log
+        log.info('403 [stale connection] refreshing cookie');
         let cookie: string | null = null;
         try {
           this.updateStatus(ConduitState.Refreshing);

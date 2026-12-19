@@ -29,7 +29,7 @@ export const AccountPassportSection = ({ account }: Props) => {
       content: window.electron.app.getPathForFile(file),
       contentType: file.type,
     });
-    if (!result) return null;
+    if (!result || result.error) return null;
 
     return result.Location;
   };

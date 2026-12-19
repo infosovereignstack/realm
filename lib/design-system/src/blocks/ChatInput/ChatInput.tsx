@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 
-import { BoxProps, Button, Flex, Icon, Spinner } from '../../../general';
+import {
+  Avatar,
+  BoxProps,
+  Button,
+  Flex,
+  Icon,
+  Spinner,
+  Text,
+} from '../../../general';
 import { InputBox } from '../../input/InputBox/InputBox';
 import { isImageLink, parseMediaType } from '../../util/links';
 import { FragmentType } from '../Bubble/Bubble.types';
@@ -14,6 +22,22 @@ import {
   RemoveAttachmentButton,
 } from './ChatInput.styles';
 import { convertFragmentsToText, parseChatInput } from './fragment-parser';
+import { MentionItem, MentionList } from './Mentions';
+
+/** Someone who can be tagged here. */
+export type MentionCandidate = {
+  patp: string;
+  nickname?: string;
+  avatar?: string;
+  color?: string;
+};
+
+/** The ~ (or @) being typed before the caret, and what follows it. */
+export function mentionAt(text: string, caret: number) {
+  const m = text.slice(0, caret).match(/(^|\s)([~@])([a-z0-9-]{0,56})$/i);
+  if (!m) return null;
+  return { start: caret - m[2].length - m[3].length, query: m[3].toLowerCase() };
+}
 
 type ChatInputProps = {
   id: string;
@@ -40,6 +64,8 @@ type ChatInputProps = {
   onAttachment?: () => void;
   onRemoveAttachment?: (index: number) => void;
   onBlur: () => void;
+  /** who can be tagged: typing ~ or @ offers them */
+  mentions?: MentionCandidate[];
 } & BoxProps;
 
 export const parseStringToFragment = (value: string): FragmentType[] => {
@@ -72,11 +98,44 @@ export const ChatInput = ({
   onRemoveAttachment,
   onPaste,
   onBlur,
+  mentions,
   ...chatInputProps
 }: ChatInputProps) => {
   const [rows, setRows] = useState(1);
   const [value, setValue] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // tagging: what's typed after ~ or @ offers the people here
+  const [caret, setCaret] = useState(0);
+  const [pick, setPick] = useState(0);
+  const [dismissed, setDismissed] = useState<number | null>(null);
+  const at = mentions?.length ? mentionAt(value, caret) : null;
+  const offered =
+    at && dismissed !== at.start
+      ? mentions!
+          .filter(
+            (c) =>
+              c.patp.slice(1).includes(at.query) ||
+              (c.nickname ?? '').toLowerCase().includes(at.query)
+          )
+          .slice(0, 6)
+      : [];
+  const trackCaret = () =>
+    setCaret(inputRef.current?.selectionStart ?? value.length);
+  const tag = (c: MentionCandidate) => {
+    if (!at) return;
+    const next = `${value.slice(0, at.start)}${c.patp} ${value.slice(caret)}`;
+    const to = at.start + c.patp.length + 1;
+    setValue(next);
+    setCaret(to);
+    setPick(0);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(to, to);
+    });
+  };
 
   useEffect(() => {
     if (inputRef.current && isFocused) {
@@ -114,6 +173,8 @@ export const ChatInput = ({
   const onChange = (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
     changeRows(evt.target.value, evt.target.scrollHeight);
     setValue(evt.target.value);
+    setCaret(evt.target.selectionStart ?? evt.target.value.length);
+    setPick(0);
   };
 
   const onFocus = (evt: React.FocusEvent<HTMLTextAreaElement>) => {
@@ -147,6 +208,24 @@ export const ChatInput = ({
     (value.length === 0 && attachments && attachments.length === 0);
 
   const onKeyDown = (evt: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (offered.length) {
+      if (evt.key === 'ArrowDown' || evt.key === 'ArrowUp') {
+        evt.preventDefault();
+        const d = evt.key === 'ArrowDown' ? 1 : -1;
+        setPick((p) => (p + d + offered.length) % offered.length);
+        return;
+      }
+      if (evt.key === 'Enter' || evt.key === 'Tab') {
+        evt.preventDefault();
+        tag(offered[Math.min(pick, offered.length - 1)]);
+        return;
+      }
+      if (evt.key === 'Escape') {
+        evt.preventDefault();
+        setDismissed(at?.start ?? null);
+        return;
+      }
+    }
     if (evt.key === 'Enter' && !evt.shiftKey) {
       evt.preventDefault();
       if (isDisabled) return;
@@ -185,7 +264,51 @@ export const ChatInput = ({
   };
 
   return (
-    <Flex width="100%" flexDirection="column" overflow="visible">
+    <Flex
+      width="100%"
+      flexDirection="column"
+      overflow="visible"
+      position="relative"
+    >
+      {offered.length > 0 && (
+        <MentionList>
+          {offered.map((c, i) => (
+            <MentionItem
+              key={c.patp}
+              selected={i === Math.min(pick, offered.length - 1)}
+              onMouseDown={(e) => {
+                // before the textarea blurs
+                e.preventDefault();
+                tag(c);
+              }}
+              onMouseEnter={() => setPick(i)}
+            >
+              <Avatar
+                patp={c.patp}
+                avatar={c.avatar}
+                size={22}
+                simple
+                borderRadiusOverride="5px"
+                sigilColor={[c.color || '#000000', 'white']}
+              />
+              {c.nickname ? (
+                <>
+                  <Text.Custom fontWeight={500} fontSize={13} truncate>
+                    {c.nickname}
+                  </Text.Custom>
+                  <Text.Custom fontSize={12} opacity={0.5} truncate>
+                    {c.patp}
+                  </Text.Custom>
+                </>
+              ) : (
+                <Text.Custom fontWeight={500} fontSize={13} truncate>
+                  {c.patp}
+                </Text.Custom>
+              )}
+            </MentionItem>
+          ))}
+        </MentionList>
+      )}
       <InputBox
         inputId={id}
         px={0}
@@ -325,6 +448,8 @@ export const ChatInput = ({
               onBlur={handleOnBlur}
               onPaste={onPaste}
               onKeyDown={onKeyDown}
+              onKeyUp={trackCaret}
+              onClick={trackCaret}
             />
 
             <Flex>

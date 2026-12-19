@@ -1,113 +1,64 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import moment from 'moment';
+import { useCallback, useEffect, useState } from 'react';
 
-import { S3CredentialsAndConfig } from 'os/services/ship/ship.service';
 import { ShipIPC } from 'renderer/stores/ipc';
-
-import { S3Client, StorageAcl, StorageClient } from './S3Client';
-
-// Pulled this from landscape
 
 export interface IuseStorage {
   canUpload: boolean;
-  upload: (file: File, bucket: string) => Promise<string>;
+  /** why uploads can't work, when they can't */
+  why?: string;
+  upload: (file: File, bucket?: string) => Promise<string>;
   uploadDefault: (file: File) => Promise<string>;
   uploading: boolean;
   promptUpload: (elem: HTMLElement) => Promise<File>;
 }
 
+function base64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result);
+      resolve(s.slice(s.indexOf(',') + 1));
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+/**
+ * Uploads go through the main process (ShipService.uploadFile), which picks
+ * the ship's own S3 or Tlon's hosted storage as Tlon's app does; no storage
+ * keys reach this window.
+ */
 export const useStorage = ({ accept = '*' } = { accept: '*' }): IuseStorage => {
   const [uploading, setUploading] = useState(false);
-  const [s3, setS3] = useState<S3CredentialsAndConfig>();
-
-  const getAndSetS3 = async () => {
-    const fetched = await ShipIPC.getS3Bucket();
-    if (fetched) setS3(fetched);
-  };
+  const [status, setStatus] = useState<{ canUpload: boolean; why?: string }>();
 
   useEffect(() => {
-    if (!s3) getAndSetS3();
-  }, [s3]);
+    if (status) return;
+    ShipIPC.storageStatus()
+      .then(setStatus)
+      .catch(() => setStatus({ canUpload: false }));
+  }, [status]);
 
-  const client = useRef<StorageClient | null>(null);
-
-  useEffect(() => {
-    // prefer GCP if available, else use S3.
-    // XX ships currently always have S3 credentials, but the fields are all
-    // set to '' if they are not configured.
-    if (!s3) return;
-    if (
-      !s3.credentials ||
-      !s3.credentials.accessKeyId ||
-      !s3.credentials.secretAccessKey
-    ) {
-      return;
+  const upload = useCallback(async (file: File): Promise<string> => {
+    setUploading(true);
+    try {
+      const result = await ShipIPC.uploadFile({
+        source: 'buffer',
+        content: await base64(file),
+        contentType: file.type,
+        fileName: file.name,
+      });
+      if (!result || result.error || !result.Location) {
+        throw new Error(result?.error || 'The upload failed.');
+      }
+      return result.Location;
+    } finally {
+      setUploading(false);
     }
-    client.current = new S3Client({
-      credentials: s3.credentials,
-      region: s3.configuration.region,
-    });
-  }, [s3]);
+  }, []);
 
-  const canUpload = useMemo(() => {
-    if (!s3) return false;
-    return Boolean(
-      s3.credentials &&
-        s3.credentials.accessKeyId &&
-        s3.credentials.secretAccessKey &&
-        s3.configuration.currentBucket !== ''
-    );
-  }, [s3]);
-
-  const upload = useCallback(
-    async (file: File, bucket: string): Promise<string> => {
-      if (client.current === null) {
-        throw new Error('Storage not ready');
-      }
-
-      const fileParts = file.name.split('.');
-      const fileName = fileParts.slice(0, -1);
-      const fileExtension = fileParts.pop();
-
-      const key = encodeURI(
-        `${window.ship}/${moment().unix()}-${fileName}.${fileExtension}`
-      );
-      const params = {
-        Bucket: bucket,
-        Key: key,
-        Body: file,
-        ACL: StorageAcl.PublicRead,
-        ContentType: file.type,
-      };
-
-      setUploading(true);
-
-      const uploadResponse = await client.current.upload(params).promise();
-      if (s3 && uploadResponse['$metadata'].httpStatusCode === 200) {
-        // a little shim to handle people who accidentally included their bucket at the front of the credentials.endpoint
-        let endp = s3.credentials.endpoint;
-        if (endp.split('.')[0] === s3.configuration.currentBucket) {
-          endp = endp.split('.').slice(1).join('.');
-        }
-
-        setUploading(false);
-        return `https://${endp}/${params.Bucket}/${key}`;
-      } else {
-        throw new Error();
-      }
-    },
-    [client, setUploading]
-  );
-
-  const uploadDefault = useCallback(
-    async (file: File): Promise<string> => {
-      if (!s3 || s3.configuration.currentBucket === '') {
-        throw new Error('current bucket not set');
-      }
-      return await upload(file, s3.configuration.currentBucket);
-    },
-    [s3, upload]
-  );
+  const uploadDefault = useCallback((file: File) => upload(file), [upload]);
 
   const promptUpload = useCallback(
     async (elem: HTMLElement): Promise<File> => {
@@ -129,8 +80,15 @@ export const useStorage = ({ accept = '*' } = { accept: '*' }): IuseStorage => {
         fileSelector.click();
       });
     },
-    [uploadDefault]
+    [accept]
   );
 
-  return { canUpload, upload, uploadDefault, uploading, promptUpload };
+  return {
+    canUpload: Boolean(status?.canUpload),
+    why: status?.why,
+    upload,
+    uploadDefault,
+    uploading,
+    promptUpload,
+  };
 };

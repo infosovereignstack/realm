@@ -5,16 +5,16 @@ import { MouseState } from '@holium/realm-presence';
 
 import { ConduitState } from 'os/services/api';
 import { migrationPreload } from 'os/services/migration/migration.service';
-import { lexiconPreload } from 'os/services/ship/lexicon/lexicon.service';
-import { petPreload } from 'os/services/ship/pet/pet.service';
 import { grubberyPreload } from 'os/services/ship/grubbery/grubbery.service';
+import { lexiconPreload } from 'os/services/ship/lexicon/lexicon.service';
 import { notesPreload } from 'os/services/ship/notes/notes.service';
+import { petPreload } from 'os/services/ship/pet/pet.service';
 import { settingsPreload } from 'os/services/ship/settings/settings.service';
 import { bazaarPreload } from 'os/services/ship/spaces/bazaar.service';
 import { spacesPreload } from 'os/services/ship/spaces/spaces.service';
 import { theaterPreload } from 'os/services/ship/theater/theater.service';
-import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 import { trovePreload } from 'os/services/ship/trove/trove.service';
+import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 
 import { realmPreload } from '../os/realm.service';
 import { authPreload } from '../os/services/auth/auth.service';
@@ -43,6 +43,8 @@ const appPreload = {
   /* Senders */
   /** Realm's version, e.g. 0.0.12 */
   version: (): Promise<string> => ipcRenderer.invoke('app:version'),
+  /** The computer's system, e.g. "macOS 15.6 (arm64)". */
+  system: (): Promise<string> => ipcRenderer.invoke('app:system'),
   /** Look for a new version of Realm and offer it (see main/AppUpdater.ts). */
   checkForUpdates: (): Promise<void> =>
     ipcRenderer.invoke('app:check-for-updates'),

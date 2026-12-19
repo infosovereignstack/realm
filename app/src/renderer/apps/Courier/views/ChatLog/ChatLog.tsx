@@ -16,7 +16,10 @@ import { useStorage } from 'renderer/lib/useStorage';
 import { useAppState } from 'renderer/stores/app.store';
 import { useShipStore } from 'renderer/stores/ship.store';
 
+import { Board, boardKindOf } from './Board';
 import { ChatLogBody } from './ChatLogBody';
+import { ThreadView } from './ThreadView';
+import { placeUnreadLine } from './unreadLine';
 
 type Props = {
   isStandaloneChat?: boolean;
@@ -53,10 +56,23 @@ export const ChatLogPresenter = ({ isStandaloneChat = false }: Props) => {
     }
   }, [hasLoaded, isFetching]);
 
+  // what was unread when the chat opened: the unread line goes above it
+  const openUnread = useRef<{ path: string; count: number; placed: boolean }>({
+    path: '',
+    count: 0,
+    placed: false,
+  });
+
   useEffect(() => {
     if (!selectedChat || !loggedInAccount?.serverId) return;
 
     const unreadCount = notifStore.getUnreadCountByPath(selectedChat.path);
+    if (openUnread.current.path !== selectedChat.path)
+      openUnread.current = {
+        path: selectedChat.path,
+        count: unreadCount,
+        placed: false,
+      };
     if (unreadCount > 0) {
       notifStore.readPath('realm-chat', selectedChat.path);
     }
@@ -94,6 +110,34 @@ export const ChatLogPresenter = ({ isStandaloneChat = false }: Props) => {
     }
     return null;
   }, [selectedChat?.replyingMsg, listRef.current]);
+
+  // once the messages are here: place the line, and open at it
+  const count = selectedChat?.messages.length ?? 0;
+  useEffect(() => {
+    const o = openUnread.current;
+    if (!selectedChat || o.placed || !count || o.path !== selectedChat.path)
+      return;
+    o.placed = true;
+    const list = selectedChat.messages;
+    const id = placeUnreadLine(
+      o.path,
+      list,
+      o.count,
+      loggedInAccount?.serverId ?? ''
+    );
+    const at = id ? list.findIndex((m) => m.id === id) : -1;
+    if (at > 0 && !innerNavigation)
+      // a little of what came before stays in view above the line
+      setTimeout(
+        () =>
+          listRef.current?.scrollToIndex({
+            index: Math.max(0, at - 1),
+            align: 'start',
+            behavior: 'auto',
+          }),
+        50
+      );
+  }, [selectedChat?.path, count]);
 
   if (!selectedChat || !loggedInAccount) return null;
   const { path, messages } = selectedChat;
@@ -186,6 +230,21 @@ export const ChatLogPresenter = ({ isStandaloneChat = false }: Props) => {
       })
     );
   };
+
+  if (selectedChat.threadParentId)
+    return (
+      <ThreadView isStandaloneChat={isStandaloneChat} ourColor={ourColor} />
+    );
+
+  if (boardKindOf(path))
+    return (
+      <Board
+        path={path}
+        isMuted={selectedChat.muted}
+        isStandaloneChat={isStandaloneChat}
+        storage={storage}
+      />
+    );
 
   return (
     <ChatLogBody

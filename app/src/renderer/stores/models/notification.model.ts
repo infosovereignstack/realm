@@ -1,7 +1,7 @@
 // import { toJS } from 'mobx';
 import { applySnapshot, flow, Instance, types } from 'mobx-state-tree';
 
-import { NotifIPC } from '../ipc';
+import { ChatIPC, NotifIPC } from '../ipc';
 
 const sortByUpdatedAt = (a: NotifMobxType, b: NotifMobxType) => {
   return b.createdAt - a.createdAt;
@@ -110,14 +110,30 @@ export const NotifStore = types
         );
 
         self.notifications = notifications;
+        // chats count from Tlon's %activity, not Realm's old notifications
+        const chats = yield Promise.resolve(ChatIPC.getUnreads()).catch(
+          () => null
+        );
+        if (chats) (self as any).setChatUnreads(chats);
         return self.notifications;
       } catch (error) {
         console.error(error);
         return self.notifications;
       }
     }),
+    /** Chats' unread counts, from Tlon's %activity (ChatService.getUnreads). */
+    setChatUnreads(counts: Record<string, number>) {
+      let total = 0;
+      Object.entries(counts).forEach(([path, n]) => {
+        self.unreadByPaths.set(path, n);
+        total += n;
+      });
+      self.unreadByApps.set('realm-chat', total);
+    },
     readPath: flow(function* (app: string, path: string) {
       const unreadByPaths = self.unreadByPaths.get(path);
+      if (app === 'realm-chat')
+        Promise.resolve(ChatIPC.markRead(path)).catch(() => undefined);
 
       try {
         self.notifications.forEach((n) => n.path === path && n.markRead());

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { toJS } from 'mobx';
 import { observer } from 'mobx-react';
+import styled from 'styled-components';
 
 import {
   Bubble,
@@ -34,6 +35,8 @@ type ChatMessageProps = {
   isPrevGrouped: boolean;
   isNextGrouped: boolean;
   onReplyClick?: (msgId: string) => void;
+  /** drawn inside a thread: no thread link, no "Reply in thread" */
+  inThread?: boolean;
 };
 
 const { dimensions } = SystemTrayRegistry.spaces;
@@ -73,6 +76,7 @@ export const ChatMessagePresenter = ({
   isPrevGrouped,
   isNextGrouped,
   onReplyClick,
+  inThread = false,
 }: ChatMessageProps) => {
   const { loggedInAccount, theme } = useAppState();
   const { chatStore, friends, spacesStore } = useShipStore();
@@ -270,6 +274,18 @@ export const ChatMessagePresenter = ({
         selectedChat.setReplying(message);
       },
     });
+    if (!inThread && !message.pending) {
+      menu.push({
+        id: `${messageRowId}-thread`,
+        icon: 'Messages',
+        label: 'Reply in thread',
+        disabled: false,
+        onClick: (evt: React.MouseEvent<HTMLDivElement>) => {
+          evt.stopPropagation();
+          selectedChat.openThread(message.id);
+        },
+      });
+    }
     menu.push({
       id: `${messageRowId}-forward`,
       icon: 'ShareArrow',
@@ -355,8 +371,14 @@ export const ChatMessagePresenter = ({
         },
       });
     }
-    return menu.filter(Boolean) as MenuItemProps[];
-  }, [messageRowId, isPinned, defaultOptions]);
+    const items = menu.filter(Boolean) as MenuItemProps[];
+    // a thread's reply isn't in the chat's list: copy, react and delete only
+    if (inThread)
+      return items.filter((m) =>
+        /-(copy-[a-z-]+|delete-message)$/.test(String(m.id))
+      );
+    return items;
+  }, [messageRowId, isPinned, defaultOptions, inThread]);
 
   useEffect(() => {
     if (contextMenuOptions !== getOptions(messageRowId)) {
@@ -386,8 +408,11 @@ export const ChatMessagePresenter = ({
   const messages = selectedChat?.messages || [];
 
   const mergedContents: any | undefined = useMemo(() => {
+    // in a thread, every reply answers the message above: no quote
+    if (inThread) return message.contents;
     return getMergedContents(message, messages, friends);
   }, [
+    inThread,
     message.replyToMsgId,
     message.contents,
     message.updatedAt,
@@ -449,7 +474,10 @@ export const ChatMessagePresenter = ({
   } else if (message.metadata.forwardedPath) {
     forwardedFrom = getChatHeader(message.metadata.forwardedPath).title;
   }
-  return (
+  const replies = inThread
+    ? 0
+    : msgModel?.threadCount ?? message.threadCount ?? 0;
+  const bubble = (
     <Bubble
       innerRef={messageRef}
       id={messageRowId}
@@ -480,6 +508,37 @@ export const ChatMessagePresenter = ({
       forwardedFrom={forwardedFrom}
     />
   );
+  if (!replies) return bubble;
+  return (
+    <>
+      {bubble}
+      <ThreadLink
+        isOur={isOur}
+        onClick={(evt) => {
+          evt.stopPropagation();
+          selectedChat?.openThread(message.id);
+        }}
+      >
+        {replies === 1 ? '1 reply' : `${replies} replies`} ›
+      </ThreadLink>
+    </>
+  );
 };
+
+const ThreadLink = styled.button<{ isOur: boolean }>`
+  display: block;
+  margin: 2px ${(p) => (p.isOur ? '6px' : 'auto')} 0
+    ${(p) => (p.isOur ? 'auto' : '6px')};
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(var(--rlm-accent-rgba), 1);
+  cursor: pointer;
+  &:hover {
+    text-decoration: underline;
+  }
+`;
 
 export const ChatMessage = observer(ChatMessagePresenter);

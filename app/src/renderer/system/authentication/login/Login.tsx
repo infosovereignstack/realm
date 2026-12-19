@@ -18,6 +18,7 @@ import { OnboardingStorage } from '@holium/shared';
 import { useAppState } from 'renderer/stores/app.store';
 import { OnboardingIPC, RealmIPC } from 'renderer/stores/ipc';
 
+import { clearLoggedOut, wasJustLoggedOut } from './loggedOut';
 import { ShipSelector } from './ShipSelector';
 
 const LoginPresenter = () => {
@@ -68,6 +69,11 @@ const LoginPresenter = () => {
   const [checkingPassword, setCheckingPassword] = useState(true);
   useEffect(() => {
     if (!selectedAccount) return;
+    // just logged out of it: it waits for the user (Enter logs in)
+    if (wasJustLoggedOut(selectedAccount.serverId)) {
+      setCheckingPassword(false);
+      return;
+    }
     let cancelled = false;
     setCheckingPassword(true);
     RealmIPC.loginWithoutPassword(selectedAccount.serverId)
@@ -93,6 +99,7 @@ const LoginPresenter = () => {
 
   const login = async () => {
     if (!selectedAccount) return;
+    clearLoggedOut();
 
     const status = await authStore.login(
       selectedAccount.serverId ?? '',

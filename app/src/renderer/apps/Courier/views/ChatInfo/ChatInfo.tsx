@@ -142,11 +142,17 @@ export const ChatInfoPresenter = ({ isStandaloneChat }: Props) => {
     setIsUploading(true);
     setUploadError('');
     (ShipIPC.uploadFileAnon(params) as Promise<any>)
-      .then((data: { Location: string; key: string }) => {
-        const url = data.Location;
-        setImage(url);
-        editMetadata({ image: url });
-      })
+      .then(
+        (data: { Location: string; key: string; error?: string } | null) => {
+          if (!data || data.error) {
+            setUploadError(data?.error || 'Failed upload, please try again.');
+            return;
+          }
+          const url = data.Location;
+          setImage(url);
+          editMetadata({ image: url });
+        }
+      )
       .catch(() => {
         setUploadError('Failed upload, please try again.');
       })

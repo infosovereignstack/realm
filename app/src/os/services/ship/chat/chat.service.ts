@@ -9,6 +9,7 @@ import { APIConnection } from '../../api';
 import { ChatDB, chatDBPreload } from './chat.db';
 import { ChatPathMetadata, ChatPathType, ChatUpdateTypes } from './chat.types';
 import {
+  boardKindOf,
   clubPath,
   dmPath,
   dot,
@@ -74,7 +75,10 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
       return this._conduit().poke({
         app: 'chat',
         mark: 'chat-dm-action-2',
-        json: { ship: whom.ship, diff: { id: redotWrit(msgId), delta: writDelta } },
+        json: {
+          ship: whom.ship,
+          diff: { id: redotWrit(msgId), delta: writDelta },
+        },
       });
     }
     if (whom.kind === 'club') {
@@ -155,6 +159,112 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     return { path, pending: true, content: fragments };
   }
 
+  /** A reply in [parentId]'s thread, as Tlon's clients send one. */
+  /**
+   * Adds to a gallery (an image, link or text) or publishes a note (a
+   * title, cover and paragraphs), as Tlon's clients write them.
+   */
+  async addBoardPost(
+    path: string,
+    post: { paragraphs: any[][]; title?: string; image?: string }
+  ) {
+    const whom = this._whom(path);
+    const kind = boardKindOf(path);
+    if (whom.kind !== 'channel' || !kind) {
+      throw new Error('Not a gallery or notebook');
+    }
+    // each paragraph its own verse, as Tlon's notebook editor writes them
+    const story = post.paragraphs.flatMap((p) =>
+      fragmentsToStory(p.map((f) => (f.content ? f : { content: f })))
+    );
+    await this._pokeChannel(whom.nest, {
+      post: {
+        add: essay(story, this._our(), Date.now(), `/${kind}`, {
+          title: post.title,
+          image: post.image,
+        }),
+      },
+    });
+  }
+
+  /**
+   * What's unread, per conversation, as Tlon's %activity counts it (the
+   * same counts Tlon's apps and Realm on the phone show). Null if the
+   * ship didn't answer.
+   */
+  async getUnreads(): Promise<Record<string, number> | null> {
+    let act: Record<string, any> | null = null;
+    try {
+      act = await this._conduit().scry({
+        app: 'activity',
+        path: '/v4/activity',
+      });
+    } catch {
+      return null;
+    }
+    if (!act || typeof act !== 'object') return null;
+    const out: Record<string, number> = {};
+    for (const [src, sum] of Object.entries<any>(act)) {
+      let path: string | null = null;
+      if (src.startsWith('ship/')) path = dmPath(src.slice(5));
+      else if (src.startsWith('club/')) path = clubPath(src.slice(5));
+      else if (src.startsWith('channel/'))
+        path = this.chatDB?.channelPathOf(src.slice(8)) ?? null;
+      if (path) out[path] = Math.max(0, Number(sum?.count ?? 0) || 0);
+    }
+    return out;
+  }
+
+  /** Tells %activity a conversation has been read, threads too (every device). */
+  async markRead(path: string) {
+    const whom = this._whom(path);
+    const source =
+      whom.kind === 'dm'
+        ? { dm: { ship: whom.ship } }
+        : whom.kind === 'club'
+        ? { dm: { club: whom.id } }
+        : { channel: { nest: whom.nest, group: whom.group } };
+    await this._conduit().poke({
+      app: 'activity',
+      mark: 'activity-action',
+      json: { read: { source, action: { all: { time: null, deep: true } } } },
+    });
+  }
+
+  async sendThreadReply(path: string, parentId: string, fragments: any[]) {
+    const whom = this._whom(path);
+    const story = fragmentsToStory(fragments);
+    const sent = Date.now();
+    const our = this._our();
+    const memo = { content: story, author: our, sent };
+    if (whom.kind === 'channel') {
+      await this._pokeChannel(whom.nest, {
+        post: {
+          reply: {
+            id: dot(parentId),
+            action: { add: { ...memo, blob: null } },
+          },
+        },
+      });
+    } else {
+      await this._pokeMessage(
+        whom,
+        parentId,
+        {
+          reply: {
+            id: newWritId(our, sent),
+            meta: null,
+            delta: {
+              add: { memo, 'reply-essay': { ...memo, blob: null }, time: null },
+            },
+          },
+        },
+        null
+      );
+    }
+    return { path, parentId, sent };
+  }
+
   // %channels' c-react names the reacting ship `ship`; %chat's writ
   // deltas name it `author`. With `author`, %channels drops the poke.
   private async _react(whom: Whom, msgId: string, unified: string) {
@@ -166,7 +276,9 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
           post: {
             reply: {
               id: dot(thread),
-              action: { 'add-react': { id: dot(msgId), ship: this._our(), react } },
+              action: {
+                'add-react': { id: dot(msgId), ship: this._our(), react },
+              },
             },
           },
         });
@@ -231,7 +343,17 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
       post: {
         edit: {
           id: dot(msgId),
-          essay: essay(story, this._our(), old?.createdAt ?? Date.now()),
+          essay: (() => {
+            const kind = boardKindOf(path);
+            const m: any = old?.contents?.[0]?.metadata ?? {};
+            return essay(
+              story,
+              this._our(),
+              old?.createdAt ?? Date.now(),
+              kind ? `/${kind}` : '/chat',
+              kind ? { title: m.title, image: m.image } : null
+            );
+          })(),
         },
       },
     });
@@ -288,7 +410,12 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
       const path = dmPath(ship);
       if (!this.chatDB?.getChat(path)) {
         this.chatDB?.addLocalPath(
-          pathRow(path, 'dm', { ...metadata, title: ship, peer: ship, creator: our }, now),
+          pathRow(
+            path,
+            'dm',
+            { ...metadata, title: ship, peer: ship, creator: our },
+            now
+          ),
           [
             peerRow(path, our, 'host', now),
             ...(ship === our ? [] : [peerRow(path, ship, 'member', now)]),
@@ -317,7 +444,9 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     const path = clubPath(id);
     this.chatDB?.addLocalPath(
       pathRow(path, 'group', { ...metadata, creator: our }, now),
-      [our, ...others].map((s) => peerRow(path, s, s === our ? 'host' : 'member', now))
+      [our, ...others].map((s) =>
+        peerRow(path, s, s === our ? 'host' : 'member', now)
+      )
     );
     return { path };
   }
@@ -377,7 +506,9 @@ export class ChatService extends AbstractService<ChatUpdateTypes> {
     const whom = this._whom(path);
     try {
       if (whom.kind === 'club') {
-        await this._pokeClub(whom.id, { team: { ship: this._our(), ok: false } });
+        await this._pokeClub(whom.id, {
+          team: { ship: this._our(), ok: false },
+        });
       } else if (whom.kind === 'dm') {
         await this._conduit().poke({
           app: 'chat',

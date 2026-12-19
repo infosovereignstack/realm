@@ -5,7 +5,11 @@ import bcrypt from 'bcryptjs';
 import { RealmInstallStatus } from '@holium/shared';
 
 import { cleanNounColor, removeHash } from '../../lib/color';
-import { getCookie } from '../../lib/shipHelpers';
+import {
+  findShipAt,
+  getCookie,
+  shipUrlCandidates,
+} from '../../lib/shipHelpers';
 import {
   CreateAccountPayload,
   CreateMasterAccountPayload,
@@ -457,6 +461,28 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
     }
   }
 
+  /**
+   * Where the ship a person typed the address of really is, and its name:
+   * training wheels for addresses typed by hand (localhost:8080, a missing
+   * http://, a trailing /, a path copied from the browser…).
+   */
+  public async findShip(
+    url: string,
+    ship?: string
+  ): Promise<{ url: string; ship: string } | { error: string }> {
+    const candidates = shipUrlCandidates(url);
+    if (!candidates.length)
+      return {
+        error:
+          'That doesn\u2019t look like an address. Use the one you open your ship at in a browser, like http://localhost:8080.',
+      };
+    const found = await findShipAt(candidates, ship);
+    if (found) return found;
+    return {
+      error: `Couldn\u2019t find a ship at ${candidates[0]}. Check the address (the one you open your ship at in a browser) and that your ship is running.`,
+    };
+  }
+
   public async getCookieAndOpenConduit({
     serverId,
     serverUrl,
@@ -492,17 +518,16 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
       if (!cookie) throw new Error('Failed to get cookie');
       const cookiePatp = cookie.split('=')[0].replace('urbauth-', '');
       const sanitizedCookie = cookie.split('; ')[0];
-      log.info('onboarding.service.ts:', 'cookie', sanitizedCookie);
-      log.info(
-        'onboarding.service.ts:',
-        'ids',
-        serverId.toLowerCase(),
-        cookiePatp.toLowerCase()
-      );
+      // the cookie is a login: never in the log
+      log.info('onboarding.service.ts:', 'cookie for', cookiePatp);
+      const bare = (s: string) => s.trim().toLowerCase().replace(/^~/, '');
 
-      if (serverId.toLowerCase() !== cookiePatp.toLowerCase()) {
+      if (bare(serverId) !== bare(cookiePatp)) {
         throw new Error(
-          `That access code belongs to ~${cookiePatp.replace(/^~/, '')}, not ${serverId}. Check the ship name and access code.`
+          `That access code belongs to ~${cookiePatp.replace(
+            /^~/,
+            ''
+          )}, not ${serverId}. Check the ship name and access code.`
         );
       }
 

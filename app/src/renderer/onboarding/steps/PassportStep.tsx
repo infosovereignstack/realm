@@ -70,7 +70,7 @@ export const PassportStep = ({ setStep }: StepProps) => {
       contentType: file.type,
     };
     const result = await RealmIPC.uploadFile(params);
-    if (!result) return null;
+    if (!result || result.error) return null;
 
     return result.Location;
   };

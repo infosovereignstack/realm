@@ -8,6 +8,7 @@ export type { OnReactionPayload } from './src/blocks/Bubble/Reaction';
 export { Reactions } from './src/blocks/Bubble/Reaction';
 export { Reply } from './src/blocks/Bubble/Reply';
 export * from './src/blocks/ChatInput/ChatInput';
+export { setShipLabel } from './src/blocks/Bubble/renderFragment';
 export {
   convertFragmentsToPreview,
   convertFragmentsToText,

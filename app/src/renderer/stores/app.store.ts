@@ -16,6 +16,7 @@ import { TroveUpdateType } from 'os/services/ship/trove/trove.types';
 import { watchOnlineStatus } from 'renderer/lib/offline';
 import { SoundActions } from 'renderer/lib/sound';
 import { MobXAccount } from 'renderer/stores/models/account.model';
+import { markLoggedOut } from 'renderer/system/authentication/login/loggedOut';
 
 import { AuthenticationModel } from './auth.store';
 import {
@@ -264,6 +265,7 @@ function registerOnUpdateListener() {
       appState.authStore.status.setError(update.payload);
     }
     if (update.type === 'logout') {
+      markLoggedOut(update.payload.serverId);
       appState.setLoggedOut(update.payload.serverId);
       shipStore.reset();
       shipStore.settingsStore.systemSoundsEnabled && SoundActions.playLogout();
