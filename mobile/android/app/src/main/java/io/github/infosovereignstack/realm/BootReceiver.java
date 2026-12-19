@@ -10,6 +10,7 @@ public class BootReceiver extends BroadcastReceiver {
     public void onReceive(Context ctx, Intent intent) {
         String a = intent.getAction();
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) Updater.afterReplaced(ctx);
+        RealmOS.claimHome(ctx);
         if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
             if (ShipClient.get(ctx).isLoggedIn()) ShipService.start(ctx);
         }

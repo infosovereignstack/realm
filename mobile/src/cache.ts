@@ -71,6 +71,76 @@ async function loadChats(ship: string): Promise<Chats> {
 export const cachedMsgs = async (ship: string, path: string): Promise<Msg[]> =>
   (await loadChats(ship)).msgs[path] ?? [];
 
+/** Read the cache now, so the first chat opened draws without waiting for the file. */
+export const warmCache = (ship: string) => loadChats(ship).then(() => undefined);
+
+/** The cached messages, if the cache is read already (null: not yet, or none). */
+export function cachedMsgsNow(ship: string, path: string): Msg[] | null {
+  if (!chats || chatsOf !== ship) return null;
+  return chats.msgs[path] ?? null;
+}
+
+/**
+ * Chats whose cached messages came from the ship this session and have had
+ * every live message added since: they open without asking the ship for
+ * everything again. A lost connection (or Realm in the background) may have
+ * missed some, so then none are.
+ */
+const fresh = new Set<string>();
+export const isFresh = (path: string) => fresh.has(path);
+export const markFresh = (path: string) => fresh.add(path);
+export const markStale = (path?: string) => (path ? fresh.delete(path) : fresh.clear());
+
+let liveTimer: any = null;
+function writeSoon(ship: string) {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    if (chats && chatsOf === ship) write(msgsKey(ship), chats);
+  }, 2000);
+}
+
+/**
+ * A message for a chat that isn't open: kept with its cached messages, so
+ * the chat opens with it drawn (the notification's message among them).
+ */
+export async function addCachedMsg(ship: string, path: string, msg: Msg) {
+  const all = await loadChats(ship);
+  const list = all.msgs[path] ?? [];
+  if (list.some((m) => m.id === msg.id)) {
+    all.msgs[path] = list.map((m) => (m.id === msg.id ? { ...msg, thread: undefined } : m));
+  } else {
+    const { thread: _t, ...m } = msg;
+    all.msgs[path] = [...list, m].sort((a, b) => a.sent - b.sent).slice(-KEEP_MSGS);
+    if (!all.order.includes(path)) {
+      all.order = [...all.order, path];
+      for (const p of all.order.slice(KEEP_CHATS)) delete all.msgs[p];
+      all.order = all.order.slice(0, KEEP_CHATS);
+    }
+  }
+  writeSoon(ship);
+}
+
+/** A chat's newest messages, fetched in the background (kept with any newer ones already here). */
+export async function putCachedMsgs(ship: string, path: string, list: Msg[]) {
+  const all = await loadChats(ship);
+  const got = new Set(list.map((m) => m.id));
+  const newest = list.length ? list[list.length - 1].sent : 0;
+  const later = (all.msgs[path] ?? []).filter((m) => !got.has(m.id) && m.sent > newest);
+  all.msgs[path] = [...list.map(({ thread: _t, ...m }) => m), ...later].slice(-KEEP_MSGS);
+  all.order = [path, ...all.order.filter((p) => p !== path)];
+  for (const p of all.order.slice(KEEP_CHATS)) delete all.msgs[p];
+  all.order = all.order.slice(0, KEEP_CHATS);
+  writeSoon(ship);
+}
+
+/** A message deleted in a chat that isn't open. */
+export async function dropCachedMsg(ship: string, path: string, id: string) {
+  const all = await loadChats(ship);
+  if (!all.msgs[path]) return;
+  all.msgs[path] = all.msgs[path].filter((m) => m.id !== id);
+  writeSoon(ship);
+}
+
 let msgsTimer: any = null;
 export function saveMsgs(ship: string, path: string, list: Msg[]) {
   clearTimeout(msgsTimer);
@@ -90,6 +160,7 @@ export function saveMsgs(ship: string, path: string, list: Msg[]) {
 
 export function forget(ship: string) {
   chats = null;
+  fresh.clear();
   write(inboxKey(ship), null);
   write(msgsKey(ship), null);
 }

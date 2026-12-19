@@ -12,6 +12,7 @@ import {
   getOur,
   react,
   send,
+  draftFragments,
 } from './data';
 import { type SharedItems, Ship } from './ship';
 import { onBack as onBackKey } from './back';
@@ -119,6 +120,18 @@ export function Chat({
   if (divider.current === undefined && !loading && msgs.length)
     divider.current = firstUnread(msgs, unread, our);
   const placed = useRef(false);
+  // …faint, and after ten seconds it fades away, the messages closing up softly
+  const [lineFade, setLineFade] = useState<'shown' | 'fading' | 'gone'>('shown');
+  const line = divider.current;
+  useEffect(() => {
+    if (!line) return;
+    const a = setTimeout(() => setLineFade('fading'), 10_000);
+    const b = setTimeout(() => setLineFade('gone'), 13_000);
+    return () => {
+      clearTimeout(a);
+      clearTimeout(b);
+    };
+  }, [line]);
 
   // something shared to Realm: its text in the box, its files uploading
   useEffect(() => {
@@ -399,7 +412,7 @@ export function Chat({
         ...attachments.map((a) =>
           a.image ? { image: a.url } : { link: a.url }
         ),
-        ...(body ? [{ plain: body }] : []),
+        ...(body ? draftFragments(body) : []),
       ],
       cite: quoting ? { msgTime: quoting.id } : null,
       reacts: {},
@@ -518,8 +531,8 @@ export function Chat({
           }, {});
           return (
             <div key={m.id}>
-              {m.id === divider.current && (
-                <div className="unread-line">
+              {m.id === divider.current && lineFade !== 'gone' && (
+                <div className={`unread-line${lineFade === 'fading' ? ' fading' : ''}`}>
                   <span>Unread messages</span>
                 </div>
               )}

@@ -147,7 +147,24 @@ interface ShipPlugin {
     event: 'appProgress',
     fn: (e: { percent: number }) => void
   ): Promise<PluginListenerHandle>;
+  /** Bluetooth for calls (Android 12+), asked once */
+  callPermissions(): Promise<{ bluetooth: boolean }>;
+  // Realm OS (RealmOS.java): Realm built into the phone as its home screen
+  realmOS(): Promise<{ on: boolean }>;
+  phoneApps(): Promise<{ apps: PhoneApp[] }>;
+  openPhoneApp(o: { pkg: string; activity: string }): Promise<void>;
+  /** the Home button, pressed while Realm is the home screen */
+  addListener(event: 'home', fn: () => void): Promise<PluginListenerHandle>;
 }
+
+/** One of the phone's own apps, on Realm OS. */
+export type PhoneApp = {
+  pkg: string;
+  activity: string;
+  label: string;
+  /** a PNG data URL */
+  icon: string | null;
+};
 
 export type UpdateInfo = {
   current: string;
@@ -190,12 +207,47 @@ export type SharedItems = { text: string; files: SharedFile[] };
 
 export const Ship = registerPlugin<ShipPlugin>('Ship');
 
+/**
+ * Reads from the ship under way (chats, apps, members…): the status dot
+ * turns blue while there are any. Reads quicker than a moment don't show,
+ * and the blue stays a moment, so the dot doesn't flicker.
+ */
+let reading = 0;
+let syncing = false;
+let showTimer: any = null;
+let hideTimer: any = null;
+const syncWatchers = new Set<(on: boolean) => void>();
+function setSyncing(on: boolean) {
+  if (on === syncing) return;
+  syncing = on;
+  syncWatchers.forEach((f) => f(on));
+}
+export function onSyncing(f: (on: boolean) => void) {
+  syncWatchers.add(f);
+  f(syncing);
+  return () => void syncWatchers.delete(f);
+}
+export async function tracked<T>(p: Promise<T>): Promise<T> {
+  if (reading++ === 0) {
+    clearTimeout(hideTimer);
+    if (!syncing) showTimer = setTimeout(() => setSyncing(true), 300);
+  }
+  try {
+    return await p;
+  } finally {
+    if (--reading === 0) {
+      clearTimeout(showTimer);
+      hideTimer = setTimeout(() => setSyncing(false), 500);
+    }
+  }
+}
+
 export async function scry<T = any>(
   app: string,
   path: string
 ): Promise<T | null> {
   try {
-    const { json } = await Ship.scry({ app, path });
+    const { json } = await tracked(Ship.scry({ app, path }));
     return json ? (JSON.parse(json) as T) : null;
   } catch {
     return null;

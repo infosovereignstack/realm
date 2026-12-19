@@ -4,7 +4,7 @@ import { Avatar } from './components';
 /** The ~ship being typed just before the caret, if any. */
 export function mentionAt(text: string, caret: number) {
   const before = text.slice(0, caret);
-  const m = before.match(/(^|\s)~([a-z-]{0,27})$/);
+  const m = before.match(/(^|\s)~([a-z-]{0,56})$/);
   if (!m) return null;
   return { start: caret - m[2].length - 1, q: m[2] };
 }

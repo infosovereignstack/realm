@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ShipPlugin.class);
+        RealmOS.claimHome(this);
         super.onCreate(savedInstanceState);
         overLockScreen(getIntent());
     }

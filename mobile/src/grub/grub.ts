@@ -1,3 +1,4 @@
+import { isShipName, shipOf } from '../patp';
 import { useEffect, useRef, useState } from 'react';
 
 import { getOur } from '../data';
@@ -203,23 +204,14 @@ export const forgetStatus = () => {
 
 // ── small things every app needs ────────────────────────────────────
 
-const SYL = '(?:[a-z]{6}|[a-z]{3})';
-const SHIP_RE = new RegExp(`^~(?:${SYL}(?:-${SYL})*)$`);
-const GROUPS = new Set([1, 2, 4, 8]);
+/** A @p, written properly: galaxy, star, planet, moon or comet. */
+export const isShip = (s: string) => isShipName(s);
 
-/** A @p, by its shape: galaxy, star, planet, moon or comet. */
-export const isShip = (s: string) => {
-  if (!SHIP_RE.test(s)) return false;
-  const parts = s.slice(1).split('-');
-  if (!GROUPS.has(parts.length)) return false;
-  return parts.length === 1 || parts.every((p) => p.length === 6);
-};
-
-/** "~sampel-palnet" from "sampel-palnet", " ~Sampel-Palnet ", etc. */
+/** "~sampel-palnet" from "sampel-palnet", " ~Sampel Palnet ", etc. (left as typed if it's no ship) */
 export const normalizeShip = (s: string) => {
   const t = s.trim().toLowerCase();
   if (!t) return '';
-  return t.startsWith('~') ? t : `~${t}`;
+  return shipOf(t) ?? (t.startsWith('~') ? t : `~${t}`);
 };
 
 export const our = () => getOur();

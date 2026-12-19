@@ -3,6 +3,7 @@
  * uses (%chat for DMs and group DMs, %channels for a group's chat
  * channels, %activity for what's unread), through the native ship bridge.
  */
+import { isShipName, shipOf } from './patp';
 import {
   type CiteRef,
   type Whom,
@@ -93,24 +94,37 @@ export const getOur = () => our;
 // ---------------------------------------------------------------
 // contacts
 
+/**
+ * Everyone's profile, with what we set for them ourselves (a nickname or a
+ * picture we gave them in Tlon: %contacts keeps it as their "mod") taking
+ * precedence over what they chose, as Tlon shows them.
+ */
 export async function loadContacts(): Promise<Record<string, Contact>> {
   const value = (f: any) =>
     f && typeof f === 'object' && 'value' in f ? f.value : f ?? null;
-  for (const p of ['/v1/all', '/v1/book', '/all']) {
+  const contactOf = (c: any, mod: any): Contact => {
+    const pick = (k: string) => value(mod?.[k]) || value(c?.[k]);
+    return {
+      nickname: pick('nickname') || '',
+      avatar: pick('avatar') || null,
+      color: normColor(value(c?.color)),
+      bio: value(c?.bio) || '',
+      status: value(c?.status) || '',
+      cover: value(c?.cover) || null,
+    };
+  };
+  for (const p of ['/v1/directory', '/v1/all', '/v1/book', '/all']) {
     const all = await scry<Record<string, any>>('contacts', p);
     if (!all || typeof all !== 'object' || !Object.keys(all).length) continue;
     const out: Record<string, Contact> = {};
     for (const [ship, entry] of Object.entries<any>(all)) {
+      // a book's key may be a contact id (0v…) rather than a ship
+      if (ship.startsWith('0v')) continue;
+      // /v1/book: [theirs, ours]; /v1/directory: {contact, mod}
       const c = Array.isArray(entry) ? entry[0] : entry?.contact ?? entry;
-      if (!c) continue;
-      out[sig(ship)] = {
-        nickname: value(c.nickname) ?? '',
-        avatar: value(c.avatar) || null,
-        color: normColor(value(c.color)),
-        bio: value(c.bio) || '',
-        status: value(c.status) || '',
-        cover: value(c.cover) || null,
-      };
+      const mod = Array.isArray(entry) ? entry[1] : entry?.mod;
+      if (!c && !mod) continue;
+      out[sig(ship)] = contactOf(c, mod);
     }
     return out;
   }
@@ -764,7 +778,12 @@ function linesToFragments(text: string) {
   return out;
 }
 
-/** Ships we know (contacts, chat members, picked from suggestions): ~them in text becomes a mention. */
+/** Text as it will be sent (mentions, links, line breaks), for drawing it while it's on its way. */
+export function draftFragments(text: string): Msg['fragments'] {
+  return linesToFragments(text).map((f) => f.content) as Msg['fragments'];
+}
+
+/** ~them in text becomes a mention: any real ship name (galaxy to comet), and always ships we know. */
 const knownShips = new Set<string>();
 export const knowShips = (ships: Iterable<string>) => {
   for (const s of ships) knownShips.add(sig(s));
@@ -776,7 +795,7 @@ function mentionsIn(text: string) {
   for (const m of text.matchAll(/~[a-z]{3}(?:-?[a-z]{3})*(?:--[a-z]{3}(?:-[a-z]{3})*)?/g)) {
     const at = m.index ?? 0;
     const before = at ? text[at - 1] : ' ';
-    if (!knownShips.has(m[0]) || /[\w~]/.test(before)) continue;
+    if (!(knownShips.has(m[0]) || isShipName(m[0])) || /[\w~]/.test(before)) continue;
     if (at > last) out.push({ content: { plain: text.slice(last, at) } });
     out.push({ content: { ship: m[0] } });
     last = at + m[0].length;
@@ -906,8 +925,7 @@ export async function createClub(ships: string[], title = ''): Promise<Convo> {
 
 /** A ship name someone typed, made proper (~sampel-palnet), or null. */
 export function shipName(s: string): string | null {
-  const t = s.trim().toLowerCase().replace(/^~?/, '~');
-  return /^~[a-z]{3}(-?[a-z]{3}){0,7}$/.test(t.replace(/--/g, '-')) ? t : null;
+  return shipOf(s);
 }
 
 // ---------------------------------------------------------------

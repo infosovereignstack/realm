@@ -1,3 +1,4 @@
+import { useSyncing } from './useSyncing';
 import { useEffect, useState } from 'react';
 
 import {
@@ -31,6 +32,7 @@ export function Settings({
 }) {
   const our = getOur();
   const [state, setState] = useState<NotificationState | null>(null);
+  const syncing = useSyncing();
   const [theme, pickTheme] = useState<Theme>(getTheme());
 
   const refresh = () =>
@@ -65,7 +67,7 @@ export function Settings({
             {contacts[our]?.nickname && <div className="me-sub">{our}</div>}
             <div className="me-sub">{url}</div>
             <div className="me-sub">
-              <span className={`dot ${status}`} /> {statusText(status)}
+              <span className={`dot ${status}${syncing ? ' syncing' : ''}`} /> {statusText(status)}
             </div>
           </div>
         </div>

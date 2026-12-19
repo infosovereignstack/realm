@@ -229,6 +229,9 @@ public class CallService extends ConnectionService {
         }
         l.setDialing();
         if (activeSoon.remove(l.id) != null) l.setActive();
+        // while it rings out too: the WebView takes the microphone now, and
+        // could take the sound with it
+        l.guard();
         return l;
     }
 
@@ -300,7 +303,8 @@ public class CallService extends ConnectionService {
         }
 
         private boolean keepBluetooth(CallAudioState s) {
-            if (s == null || wantSpeaker || getState() != STATE_ACTIVE) return false;
+            if (s == null || wantSpeaker) return false;
+            if (getState() != STATE_ACTIVE && getState() != STATE_DIALING) return false;
             if (System.currentTimeMillis() > guardUntil || undone >= 4) return false;
             if ((s.getSupportedRouteMask() & CallAudioState.ROUTE_BLUETOOTH) == 0) return false;
             if (s.getRoute() == CallAudioState.ROUTE_BLUETOOTH) return false;

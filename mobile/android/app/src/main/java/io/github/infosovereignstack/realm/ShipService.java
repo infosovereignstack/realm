@@ -740,24 +740,41 @@ public class ShipService extends Service implements ShipClient.Listener {
         }
     }
 
+    private static String nickOf(JSONObject c) {
+        if (c == null) return "";
+        Object nick = c.opt("nickname");
+        if (nick instanceof JSONObject) nick = ((JSONObject) nick).opt("value");
+        return nick instanceof String ? (String) nick : "";
+    }
+
     /** Nicknames and channel titles, for readable notifications. */
     private void refreshNames() {
         namesAt = System.currentTimeMillis();
         try {
-            for (String p : new String[]{"/v1/all", "/v1/book", "/all"}) {
+            // a nickname the user gave someone in Tlon (their "mod") comes before their own, as in the app
+            for (String p : new String[]{"/v1/directory", "/v1/all", "/v1/book", "/all"}) {
                 String body = client.scry("contacts", p);
                 if (body == null) continue;
                 JSONObject all = new JSONObject(body);
+                if (all.length() == 0) continue;
                 Iterator<String> it = all.keys();
                 while (it.hasNext()) {
                     String ship = it.next();
+                    if (ship.startsWith("0v")) continue; // a contact id, not a ship
                     Object entry = all.opt(ship);
-                    JSONObject c = entry instanceof JSONArray ? ((JSONArray) entry).optJSONObject(0)
-                            : entry instanceof JSONObject ? (((JSONObject) entry).has("contact") ? ((JSONObject) entry).optJSONObject("contact") : (JSONObject) entry) : null;
-                    if (c == null) continue;
-                    Object nick = c.opt("nickname");
-                    if (nick instanceof JSONObject) nick = ((JSONObject) nick).opt("value");
-                    if (nick instanceof String && !((String) nick).isEmpty()) nicknames.put(sig(ship), (String) nick);
+                    JSONObject c = null, mod = null;
+                    if (entry instanceof JSONArray) {
+                        c = ((JSONArray) entry).optJSONObject(0);
+                        mod = ((JSONArray) entry).optJSONObject(1);
+                    } else if (entry instanceof JSONObject) {
+                        JSONObject e = (JSONObject) entry;
+                        c = e.has("contact") ? e.optJSONObject("contact") : e;
+                        mod = e.optJSONObject("mod");
+                    }
+                    String nick = nickOf(mod);
+                    if (nick.isEmpty()) nick = nickOf(c);
+                    if (!nick.isEmpty()) nicknames.put(sig(ship), nick);
+                    else nicknames.remove(sig(ship));
                 }
                 break;
             }

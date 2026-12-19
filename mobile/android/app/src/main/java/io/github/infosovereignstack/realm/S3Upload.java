@@ -20,14 +20,20 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Uploads an attachment to the S3 storage the user set up in Tlon (%storage
  * on their ship), the way Realm's desktop chat does: a public-read object
- * at <ship>/<unix time>.<ext>, linked from the message.
+ * at <ship>/<unix time>.<ext>, linked from the message. A ship Tlon hosts
+ * uses Tlon's own storage instead (Memex), as Tlon's app does.
  */
 class S3Upload {
     static class NoStorage extends Exception {
         NoStorage(String why) { super(why); }
     }
 
+    /** Tlon's upload service for ships it hosts (%storage's "presigned-url"). */
+    private static final String MEMEX = "https://memex.tlon.network";
+
     private final String endpoint, accessKey, secretKey, bucket, region, publicBase;
+    /** Tlon hosting: the ship's %genuine secret, which Memex takes for a one-time upload URL */
+    private final String memexToken;
 
     private S3Upload(String endpoint, String accessKey, String secretKey, String bucket, String region, String publicBase) {
         this.endpoint = endpoint;
@@ -36,24 +42,69 @@ class S3Upload {
         this.bucket = bucket;
         this.region = region;
         this.publicBase = publicBase;
+        this.memexToken = null;
     }
 
-    /** Reads the ship's storage settings; NoStorage when uploads aren't set up. */
+    private S3Upload(String memexToken) {
+        this.endpoint = this.accessKey = this.secretKey = this.bucket = this.region = this.publicBase = "";
+        this.memexToken = memexToken;
+    }
+
+    /**
+     * Reads the ship's storage settings; NoStorage when uploads aren't set up.
+     * Decides as Tlon's app does (storageApi.ts): a ship Tlon hosts uses
+     * Tlon's storage when %storage says "presigned-url" or it has no S3 of its
+     * own; every other ship uses its own S3, whatever the switch says.
+     */
     static S3Upload fromShip(ShipClient client) throws Exception {
         JSONObject creds = unwrap(client.scry("storage", "/credentials"), "credentials");
         JSONObject conf = unwrap(client.scry("storage", "/configuration"), "configuration");
-        if (creds == null || conf == null) throw new NoStorage("no-storage");
-        if ("presigned-url".equals(conf.optString("service"))) {
-            throw new NoStorage("Uploads to Tlon's hosted storage aren't supported yet. Add your own S3 storage in Tlon's settings.");
+        String endpoint = creds == null ? "" : creds.optString("endpoint").trim();
+        String key = creds == null ? "" : creds.optString("accessKeyId").trim();
+        String secret = creds == null ? "" : creds.optString("secretAccessKey").trim();
+        String bucket = conf == null ? "" : conf.optString("currentBucket").trim();
+        boolean ownS3 = !endpoint.isEmpty() && !key.isEmpty() && !secret.isEmpty();
+        boolean presigned = conf != null && "presigned-url".equals(conf.optString("service"));
+
+        if (tlonHosted(client.getUrl()) && (presigned || !ownS3)) {
+            String token = genuineSecret(client);
+            if (token != null) return new S3Upload(token);
+            throw new NoStorage("Tlon's hosted storage didn't answer for your ship. Try again, or add your own S3 storage in Tlon's settings.");
         }
-        String endpoint = creds.optString("endpoint").trim();
-        String key = creds.optString("accessKeyId").trim();
-        String secret = creds.optString("secretAccessKey").trim();
-        String bucket = conf.optString("currentBucket").trim();
-        if (endpoint.isEmpty() || key.isEmpty() || secret.isEmpty() || bucket.isEmpty()) throw new NoStorage("no-storage");
-        String region = conf.optString("region").trim();
-        return new S3Upload(endpoint, key, secret, bucket, region.isEmpty() ? "us-east-1" : region,
-                conf.optString("publicUrlBase").trim());
+        if (ownS3 && !bucket.isEmpty()) {
+            String region = conf.optString("region").trim();
+            return new S3Upload(endpoint, key, secret, bucket, region.isEmpty() ? "us-east-1" : region,
+                    conf.optString("publicUrlBase").trim());
+        }
+        if (presigned) {
+            throw new NoStorage("Your ship's storage is set to Tlon's hosted storage, which works only for ships Tlon hosts. Add your own S3 storage in Tlon's settings.");
+        }
+        throw new NoStorage("no-storage");
+    }
+
+    /** Tlon's own rule (hosting.ts nodeUrlIsHosted): a ship Tlon hosts lives at *.tlon.network. */
+    static boolean tlonHosted(String url) {
+        if (url == null) return false;
+        String host;
+        try {
+            host = new URL(url).getHost().toLowerCase(Locale.US);
+        } catch (Exception e) {
+            return false;
+        }
+        return host.endsWith("tlon.network") || host.endsWith(".test.tlon.systems");
+    }
+
+    /** %genuine's secret: only ships Tlon hosts have one. Never logged. */
+    private static String genuineSecret(ShipClient client) {
+        try {
+            String body = client.scry("genuine", "/secret");
+            if (body == null) return null;
+            Object v = new org.json.JSONTokener(body).nextValue();
+            String t = v instanceof String ? ((String) v).trim() : "";
+            return t.isEmpty() ? null : t;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** %storage answers {"storage-update": {"credentials": {...}}} (older: unwrapped). */
@@ -66,6 +117,7 @@ class S3Upload {
 
     /** PUTs [data] and returns its public URL. */
     String put(String ship, byte[] data, String contentType, String ext) throws Exception {
+        if (memexToken != null) return putMemex(ship, data, contentType, ext);
         try {
             return put(ship, data, contentType, ext, true);
         } catch (Refused e) {
@@ -153,6 +205,70 @@ class S3Upload {
         c.disconnect();
         if (!publicBase.isEmpty()) return publicBase.replaceAll("/+$", "") + "/" + encodePath(key);
         return scheme + "://" + host + path;
+    }
+
+    /**
+     * Tlon's hosted storage, as Tlon's app uploads (storageApi.ts): Memex
+     * trades the %genuine secret for a presigned PUT URL and the file's
+     * lasting address.
+     */
+    private String putMemex(String ship, byte[] data, String contentType, String ext) throws Exception {
+        String who = ship.startsWith("~") ? ship.substring(1) : ship;
+        String type = contentType == null || contentType.isEmpty() ? "application/octet-stream" : contentType;
+        String name = "upload-" + Long.toString((long) (Math.random() * 1e9), 36)
+                + (ext == null || ext.isEmpty() ? "" : "." + ext);
+        // <ship>/<@da without ~>-<name>, as Tlon names them
+        String fileKey = who + "/" + fmt("yyyy.M.d..HH.mm.ss", new Date()) + "-" + name;
+
+        JSONObject ask = new JSONObject();
+        ask.put("token", memexToken);
+        ask.put("contentLength", data.length);
+        ask.put("contentType", type);
+        ask.put("fileName", fileKey);
+        HttpURLConnection c = (HttpURLConnection) new URL(MEMEX + "/v1/" + who + "/upload").openConnection();
+        c.setRequestMethod("PUT");
+        c.setDoOutput(true);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(30000);
+        c.setRequestProperty("Content-Type", "application/json");
+        byte[] askBytes = ask.toString().getBytes(StandardCharsets.UTF_8);
+        c.setFixedLengthStreamingMode(askBytes.length);
+        try (OutputStream o = c.getOutputStream()) {
+            o.write(askBytes);
+        }
+        int st = c.getResponseCode();
+        if (st < 200 || st >= 300) {
+            c.disconnect();
+            throw new Refused(st, "Tlon's hosted storage refused the upload (" + st + ")");
+        }
+        JSONObject got = new JSONObject(readAll(c.getInputStream()));
+        c.disconnect();
+        String uploadUrl = got.optString("url");
+        String hostedUrl = got.optString("filePath");
+        if (uploadUrl.isEmpty() || hostedUrl.isEmpty()) throw new IOException("Tlon's hosted storage gave no upload address");
+
+        HttpURLConnection u = (HttpURLConnection) new URL(uploadUrl).openConnection();
+        u.setRequestMethod("PUT");
+        u.setDoOutput(true);
+        u.setConnectTimeout(20000);
+        u.setReadTimeout(300000);
+        u.setFixedLengthStreamingMode(data.length);
+        u.setRequestProperty("Content-Type", type);
+        u.setRequestProperty("Cache-Control", "public, max-age=3600");
+        try (OutputStream o = u.getOutputStream()) {
+            o.write(data);
+        }
+        int up = u.getResponseCode();
+        u.disconnect();
+        if (up < 200 || up >= 300) throw new Refused(up, "Tlon's hosted storage refused the file (" + up + ")");
+        return hostedUrl;
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
+        return buf.toString("UTF-8");
     }
 
     // ---------------------------------------------------------------

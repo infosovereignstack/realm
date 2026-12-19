@@ -87,6 +87,45 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     }
 
     // ---------------------------------------------------------------
+    // Realm OS (RealmOS.java): Realm is the phone's home screen
+
+    @PluginMethod
+    public void realmOS(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("on", RealmOS.on(getContext()));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void phoneApps(PluginCall call) {
+        io.execute(() -> {
+            try {
+                JSObject o = new JSObject();
+                o.put("apps", RealmOS.apps(getContext()));
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openPhoneApp(PluginCall call) {
+        String pkg = call.getString("pkg");
+        String activity = call.getString("activity");
+        if (pkg == null || activity == null) {
+            call.reject("pkg and activity are needed");
+            return;
+        }
+        try {
+            RealmOS.launch(getContext(), pkg, activity);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
+    // ---------------------------------------------------------------
     // the ship's apps (AppView)
 
     private AppView appView() {
@@ -185,6 +224,10 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     @Override
     protected void handleOnNewIntent(Intent intent) {
         takeShare(intent);
+        // Realm OS: the Home button, while Realm is already in front
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            notifyListeners("home", new JSObject(), true);
+        }
         String call = intent.getStringExtra("call");
         if (call != null) {
             JSObject o = new JSObject();
@@ -594,6 +637,32 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
             o.put("at", in.at);
         }
         call.resolve(o);
+    }
+
+    /**
+     * Before a call: Bluetooth ("Nearby devices", Android 12+). Without it
+     * the WebView, which plays the call, can't see a car or headset and
+     * puts the sound on the earpiece; Android's own call routing can't win
+     * that back on a call we place. Asked once; resolves either way.
+     */
+    @PluginMethod
+    public void callPermissions(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(getContext(),
+                Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            JSObject o = new JSObject();
+            o.put("bluetooth", true);
+            call.resolve(o);
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            if (permissionDone != null) permissionDone.accept(false);
+            permissionDone = granted -> {
+                JSObject o = new JSObject();
+                o.put("bluetooth", granted);
+                call.resolve(o);
+            };
+            permissionAsk.launch(new String[]{Manifest.permission.BLUETOOTH_CONNECT});
+        });
     }
 
     /** The page answered, declined or ended a call: stop ringing for it. */

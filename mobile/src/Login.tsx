@@ -1,3 +1,4 @@
+import { shipOf } from './patp';
 import { useState } from 'react';
 
 import { Ship } from './ship';
@@ -116,8 +117,8 @@ export function Login({
 function shipFromUrl(url: string): string | null {
   const host = url.replace(/^https?:\/\//, '').split(/[/:]/)[0];
   const first = host.split('.')[0];
-  // sampel-palnet, or a moon like dister-dozzod-sarhut
-  return /^[a-z]{6}(-[a-z]{6}){1,3}$/.test(first) ? `~${first}` : null;
+  // sampel-palnet, a moon like dister-dozzod-sarhut, any ship by name
+  return first.includes('-') || first.length === 6 ? shipOf(first) : null;
 }
 
 /** http:// to somewhere that isn't this phone or a home network. */

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 
-import { type NotificationState, type SharedItems, Ship, watch } from './ship';
+import { type NotificationState, type PhoneApp, type SharedItems, Ship, watch } from './ship';
 import { SharePicker } from './SharePicker';
 import {
   type Contact,
@@ -31,11 +31,25 @@ import {
   mergeOlder,
   setOur,
 } from './data';
-import { backOverlay, onBack as onBackKey } from './back';
+import { backAll, backOverlay, onBack as onBackKey } from './back';
 import { Profile } from './Profile';
 import { RoomBar, RoomView, RoomsList } from './Rooms';
 import { type RoomsState, discover, initRooms, onRooms, roomsState } from './lines';
-import { cachedInbox, cachedMsgs, forget, saveInbox, saveMsgs } from './cache';
+import {
+  addCachedMsg,
+  cachedInbox,
+  cachedMsgs,
+  cachedMsgsNow,
+  dropCachedMsg,
+  forget,
+  isFresh,
+  markFresh,
+  markStale,
+  putCachedMsgs,
+  saveInbox,
+  saveMsgs,
+  warmCache,
+} from './cache';
 import { fragmentsText } from './components';
 import { Login } from './Login';
 import { Inbox } from './Inbox';
@@ -51,6 +65,9 @@ import { Gate, PERMITS, type RealmAppId } from './grub/ui';
 import { Mail } from './grub/Mail';
 import { Calendar } from './grub/Calendar';
 import { Forum } from './grub/Forum';
+import { Theater } from './theater/Theater';
+import { initTheater } from './theater';
+import { setNotify } from './theater/shims';
 import type { Mode } from './ModeSwitch';
 import {
   type CallState,
@@ -130,9 +147,23 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('messages');
   const [apps, setApps] = useState<ShipApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
+  // Realm OS: the phone's own apps (null on an ordinary phone)
+  const [phoneApps, setPhoneApps] = useState<PhoneApp[] | null>(null);
+  const realmOS = useRef(false);
   const [app, setApp] = useState<ShipApp | null>(null);
-  /** Realm's own Mail, Calendar or Forum, open */
+  /** Realm's own Mail, Calendar, Forum or Theater, open */
   const [realmApp, setRealmApp] = useState<RealmAppId | null>(null);
+  /** a Theater invitation or knock, shown over whatever's open */
+  const [theaterNote, setTheaterNote] = useState<{ title: string; body: string } | null>(null);
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    setNotify((title, body) => {
+      setTheaterNote({ title, body });
+      clearTimeout(t);
+      t = setTimeout(() => setTheaterNote(null), 12000);
+    });
+    return () => clearTimeout(t);
+  }, []);
   /** a mail notification's conversation */
   const [mailThread, setMailThread] = useState<string | null>(null);
 
@@ -222,6 +253,7 @@ export default function App() {
   const start = useCallback(
     async (ship: string) => {
       setOur(ship);
+      warmCache(ship);
       // what we saw last time, at once, while the ship is asked again
       const cached = await cachedInbox(ship);
       if (cached) {
@@ -238,6 +270,7 @@ export default function App() {
         knowShips(Object.keys(c));
         setContacts(c);
       });
+      initTheater().catch(() => undefined);
       initCalls().then((ok) => {
         setCanCall(ok);
         const p = pendingCall.current;
@@ -265,16 +298,23 @@ export default function App() {
     // back from a channel goes to its group's channel list
     setGroup(c.whom.kind === 'channel' ? c.whom.group : null);
     setOpen(c);
-    setMsgs([]);
-    cachedMsgs(getOur(), c.path).then((m) => {
-      // only while the ship hasn't answered yet
-      if (openRef.current?.path === c.path && m.length)
-        setMsgs((now) => (now.length ? now : m));
-    });
+    // what Realm has for it, drawn at once: the cache, with every message
+    // that came while the chat was closed (the notification's among them)
+    const now = cachedMsgsNow(getOur(), c.path);
+    setMsgs(now ?? []);
+    if (!now)
+      cachedMsgs(getOur(), c.path).then((m) => {
+        // only while the ship hasn't answered yet
+        if (openRef.current?.path === c.path && m.length)
+          setMsgs((shown) => (shown.length ? shown : m));
+      });
+    // nothing missed since the ship last gave it whole: no spinner, and
+    // only the newest few are asked for, to catch edits and reactions
+    const quick = !!now?.length && isFresh(c.path);
     setOpenUnread(c.unread > 0 ? { count: c.unread, from: c.unreadFrom ?? null } : null);
     setScreen('chat');
     Ship.setOpenChat({ chat: c.path });
-    setLoadingChat(true);
+    setLoadingChat(!quick);
     older.current = { key: null, more: false };
     setCanOlder(false);
     setMembers(c.members ?? (c.peer ? [c.peer] : []));
@@ -287,16 +327,21 @@ export default function App() {
       });
     try {
       // enough to reach the first unread message
-      const page = await loadNewest(c.path, Math.max(100, c.unread + 30));
+      const page = await loadNewest(c.path, quick ? 40 : Math.max(100, c.unread + 30));
       if (openRef.current?.path === c.path && !page.failed) {
         setMsgs((shown) =>
-          // the cache drew it already: keep what's being sent
-          [...page.msgs, ...shown.filter((m) => m.pending || m.failed)].sort(
-            (a, b) => a.sent - b.sent
-          )
+          quick
+            ? mergeNewest(shown, page.msgs)
+            : // the cache drew it already: keep what's being sent
+              [...page.msgs, ...shown.filter((m) => m.pending || m.failed)].sort(
+                (a, b) => a.sent - b.sent
+              )
         );
-        older.current = { key: page.oldest, more: page.full };
-        setCanOlder(page.full);
+        if (!quick || page.full) {
+          older.current = { key: page.oldest, more: page.full };
+          setCanOlder(page.full);
+        }
+        markFresh(c.path);
       }
     } finally {
       setLoadingChat(false);
@@ -308,7 +353,54 @@ export default function App() {
     );
   }, []);
 
+  /**
+   * A message came for a chat that isn't open: fetch its newest messages in
+   * the background (one chat at a time, a few seconds after the last
+   * message), so opening it from the notification needs nothing more.
+   */
+  const prefetchTimers = useRef(new Map<string, any>());
+  const prefetching = useRef(Promise.resolve());
+  const prefetch = useCallback((path: string) => {
+    if (isFresh(path)) return;
+    const timers = prefetchTimers.current;
+    clearTimeout(timers.get(path));
+    timers.set(
+      path,
+      setTimeout(() => {
+        timers.delete(path);
+        prefetching.current = prefetching.current.then(async () => {
+          if (isFresh(path) || openRef.current?.path === path) return;
+          const c = convosRef.current.find((x) => x.path === path);
+          const page = await loadNewest(path, Math.max(100, (c?.unread ?? 0) + 30)).catch(() => null);
+          if (!page || page.failed || openRef.current?.path === path) return;
+          putCachedMsgs(getOur(), path, page.msgs);
+          markFresh(path);
+        });
+      }, 3000)
+    );
+  }, []);
+
+  const refreshPhoneApps = useCallback(async () => {
+    if (!realmOS.current) return;
+    try {
+      const r = await Ship.phoneApps();
+      setPhoneApps(r.apps.sort((a, b) => a.label.localeCompare(b.label)));
+    } catch {
+      // keep what's shown
+    }
+  }, []);
+
+  useEffect(() => {
+    Ship.realmOS()
+      .then((r) => {
+        realmOS.current = r.on;
+        if (r.on) refreshPhoneApps();
+      })
+      .catch(() => undefined);
+  }, []);
+
   const refreshApps = useCallback(async () => {
+    refreshPhoneApps();
     setLoadingApps(true);
     try {
       const s = await Ship.session();
@@ -412,6 +504,8 @@ export default function App() {
     Ship.addListener('status', (e) => {
       setStatus(e.status);
       const now = e.status === 'connected';
+      // out of touch: live messages may have been missed
+      if (!now) markStale();
       // back in touch: what we show may be old
       if (now && !wasConnected && screenRef.current !== 'login' && screenRef.current !== 'starting') {
         refreshInbox();
@@ -457,9 +551,24 @@ export default function App() {
       else if (screenRef.current === 'complaint') setScreen('settings');
       else if (screenRef.current === 'rooms') setScreen('inbox');
       else if (screenRef.current === 'realm') closeRealm();
-      else CapApp.minimizeApp();
+      // Realm OS: Realm is the home screen, there's nothing under it
+      else if (!realmOS.current) CapApp.minimizeApp();
+    });
+    // Realm OS: Home leaves whatever is open, as a launcher does
+    Ship.addListener('home', () => {
+      const s = screenRef.current;
+      if (s === 'login' || s === 'starting') return;
+      if (callRef.current && callRef.current.phase !== 'ended') return;
+      backAll();
+      if (s === 'chat') closeConvo();
+      else if (s === 'app') closeApp();
+      else if (s === 'realm') closeRealm();
+      else setScreen('inbox');
+      setGroup(null);
     });
     CapApp.addListener('resume', () => {
+      // apps may have come or gone while Realm was away
+      refreshPhoneApps();
       if (screenRef.current === 'login' || screenRef.current === 'starting')
         return;
       refreshInbox();
@@ -556,6 +665,15 @@ export default function App() {
         refreshUnread();
         return;
       }
+      if (!isOpen) {
+        // kept for when it's opened (cache.ts)
+        if (ev.msg) {
+          addCachedMsg(getOur(), path, ev.msg);
+          if (ev.msg.author !== getOur()) prefetch(path);
+        }
+        else if (ev.deleted) dropCachedMsg(getOur(), path, ev.deleted);
+        else markStale(path); // an edit or a reaction: ask again on opening
+      }
       if (ev.msg) {
         const msg = ev.msg;
         setPreviews((p) => ({
@@ -600,7 +718,21 @@ export default function App() {
       else refreshUnread();
     };
     let inviteTimer: any = null;
+    let contactsTimer: any = null;
     const stops = [
+      // a profile changed, or a nickname we gave someone in Tlon: read them again
+      watch('contacts', '/v1/news', () => {
+        clearTimeout(contactsTimer);
+        contactsTimer = setTimeout(
+          () =>
+            loadContacts().then((c) => {
+              if (!Object.keys(c).length) return;
+              knowShips(Object.keys(c));
+              setContacts(c);
+            }),
+          1500
+        );
+      }),
       watch('chat', '/v4', onEvent('chat')),
       watch('channels', '/v4', onEvent('channels')),
       watch('groups', '/v1/foreigns', () => {
@@ -652,6 +784,18 @@ export default function App() {
         </div>
       )}
       {call ? <Call call={call} contacts={contacts} /> : null}
+      {theaterNote && !(screen === 'realm' && realmApp === 'theater') && (
+        <button
+          className="theater-note"
+          onClick={() => {
+            setTheaterNote(null);
+            openRealm('theater');
+          }}
+        >
+          <b>{theaterNote.title}</b>
+          <span>{theaterNote.body}</span>
+        </button>
+      )}
     </>
   );
 
@@ -760,6 +904,14 @@ export default function App() {
       </>
     );
   }
+  if (screen === 'realm' && realmApp === 'theater') {
+    return (
+      <>
+        <Theater contacts={contacts} onExit={closeRealm} />
+        {overlay}
+      </>
+    );
+  }
   if (screen === 'realm' && realmApp) {
     return (
       <>
@@ -857,7 +1009,14 @@ export default function App() {
   if (mode === 'apps') {
     return (
       <>
-        <Apps apps={apps} loading={loadingApps} onOpen={openApp} onOpenRealm={openRealm} top={top} />
+        <Apps
+          apps={apps}
+          loading={loadingApps}
+          onOpen={openApp}
+          onOpenRealm={openRealm}
+          phoneApps={phoneApps}
+          top={top}
+        />
         {overlay}
       </>
     );

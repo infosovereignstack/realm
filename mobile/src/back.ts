@@ -17,3 +17,8 @@ export function backOverlay() {
   fn();
   return true;
 }
+
+/** Close every overlay, innermost first (Realm OS's Home button). */
+export function backAll() {
+  for (const fn of stack.slice().reverse()) fn();
+}

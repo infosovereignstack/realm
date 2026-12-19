@@ -1,3 +1,4 @@
+import { titleOf } from './Inbox';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
@@ -7,6 +8,7 @@ import {
   deleteReply,
   getOur,
   sendReply,
+  draftFragments,
 } from './data';
 import {
   Avatar,
@@ -79,7 +81,7 @@ export function Thread({
       id: `pending-${Date.now()}`,
       author: our,
       sent: Date.now(),
-      fragments: [{ plain: body }],
+      fragments: draftFragments(body),
       cite: null,
       reacts: {},
       replies: 0,
@@ -151,7 +153,7 @@ export function Thread({
         </button>
         <div className="bar-title col">
           <span className="ellipsis">{title}</span>
-          <span className="bar-sub ellipsis">{convo.title}</span>
+          <span className="bar-sub ellipsis">{titleOf(convo, contacts)}</span>
         </div>
       </header>
       <div className="log" ref={listRef}>

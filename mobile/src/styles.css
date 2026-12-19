@@ -250,6 +250,14 @@ textarea {
 .dot.connecting {
   background: #dcb36e;
 }
+/* reading from the ship: chats, apps, messages */
+.dot.connected.syncing,
+.dot.connecting.syncing {
+  background: #6f9fd8;
+}
+.dot {
+  transition: background-color 0.3s ease;
+}
 
 .avatar {
   display: inline-flex;
@@ -473,6 +481,17 @@ textarea {
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
+  opacity: 0.35; /* faint: the text color, lightly */
+  max-height: 24px;
+  overflow: hidden;
+  /* fades first, then the gap closes calmly */
+  transition: opacity 1.6s ease, max-height 1.2s ease-in-out 1.6s,
+    margin 1.2s ease-in-out 1.6s;
+}
+.unread-line.fading {
+  opacity: 0;
+  max-height: 0;
+  margin: 0;
 }
 .unread-line::before,
 .unread-line::after {
@@ -480,7 +499,6 @@ textarea {
   flex: 1;
   height: 1px;
   background: currentColor;
-  opacity: 0.7;
 }
 .msg-time {
   position: absolute;
@@ -516,10 +534,15 @@ textarea {
 .mention {
   font-weight: 500;
   color: var(--accent);
+  background: rgba(78, 158, 253, 0.14);
+  border-radius: 5px;
+  padding: 0 4px;
+  margin: 0 1px;
+  white-space: nowrap;
 }
 .msg.mine .mention {
   color: #fff;
-  text-decoration: underline;
+  background: rgba(255, 255, 255, 0.24);
 }
 .msg-image {
   display: block;
@@ -2085,4 +2108,27 @@ a.holdable {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+/* a Theater invitation or knock, over whatever's open */
+.theater-note {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: calc(var(--top, 0px) + 10px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+.theater-note span {
+  font-size: 14px;
+  color: var(--text-2);
 }

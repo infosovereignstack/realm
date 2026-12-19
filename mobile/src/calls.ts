@@ -133,6 +133,9 @@ export async function initCalls(): Promise<boolean> {
   }
   watch('trunk', '/calls', onFact);
   listenNative();
+  // calls through the car or a headset need Android's "nearby devices": asked
+  // now, once, rather than while someone's waiting for the call to pick up
+  Ship.callPermissions().catch(() => undefined);
   return true;
 }
 
@@ -265,13 +268,19 @@ export async function startCall(peer: string) {
   const id = newCallId();
   state = fresh(id, peer, 'out');
   emit();
+  await Ship.callPermissions().catch(() => undefined);
+  if (state?.id !== id) return;
+  // Android first, then the microphone: Android holds the call (and puts it
+  // on the car) before the WebView picks where its sound goes, as on a call
+  // we answer
+  Ship.inCall({ peer, id, out: true }).catch(() => undefined);
+  await sleep(300);
   try {
     local = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
     return finish('Realm needs the microphone for calls', false);
   }
   if (state?.id !== id) return stopLocal();
-  Ship.inCall({ peer, id, out: true }).catch(() => undefined);
   try {
     await send(peer, { ring: { id } });
     pc = newPeer(peer);
@@ -294,14 +303,19 @@ export async function answer() {
   if (!s || s.dir !== 'in' || s.phase !== 'ringing' || answering) return;
   answering = true;
   try {
-    // the caller's offer can still be gathering ICE: give it a moment
-    for (let i = 0; i < 30 && !offerIn && state?.id === s.id; i++)
-      await sleep(500);
-    if (state?.id !== s.id) return;
-    if (!offerIn) return finish('The call didn’t connect', true);
+    // answered: the screen says so and the ringing stops at once, even
+    // while the caller's offer is still on its way (it gathers ICE for up
+    // to 5 s after the ring, then crosses both ships). Before, a tap that
+    // came first looked ignored, and people tapped again and again.
     Ship.callHandled({ id: s.id }).catch(() => undefined);
     clearRing();
     patch({ phase: 'connecting' });
+    for (let i = 0; i < 60 && !offerIn && state?.id === s.id; i++)
+      await sleep(500);
+    if (state?.id !== s.id) return;
+    if (!offerIn) return finish('The call didn’t connect', true);
+    await Ship.callPermissions().catch(() => undefined);
+    if (state?.id !== s.id) return;
     try {
       local = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {

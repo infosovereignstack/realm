@@ -236,6 +236,7 @@ export function Inbox({
               key={`group:${e.group.flag}`}
               g={e.group}
               previews={previews}
+              contacts={contacts}
               onClick={() => {
                 setQuery('');
                 onOpenGroup(e.group.flag);
@@ -284,7 +285,7 @@ function ConvoRow({
 }) {
   const sub = c.invited
     ? 'Wants to chat with you'
-    : preview ??
+    : (preview != null ? withNames(preview, contacts) : null) ??
       (inGroup
         ? channelKind(c) === 'chat'
           ? 'No messages yet'
@@ -332,10 +333,12 @@ function GroupRow({
   g,
   previews,
   onClick,
+  contacts,
   onMenu,
 }: {
   g: GroupEntry;
   previews: Record<string, string>;
+  contacts: Record<string, Contact>;
   onClick: () => void;
   /** a long press: the group's menu */
   onMenu: () => void;
@@ -360,7 +363,7 @@ function GroupRow({
           <span className="row-sub">
             {latest ? (
               <>
-                <b>#{latest.title}</b> {previews[latest.path]}
+                <b>#{latest.title}</b> {withNames(previews[latest.path] ?? '', contacts)}
               </>
             ) : (
               `${g.channels.length} channel${
@@ -460,5 +463,12 @@ export function ConvoAvatar({
     >
       {(c.title || '#').slice(0, 1).toUpperCase()}
     </span>
+  );
+}
+
+/** ~ships mentioned in a preview, by the names the user knows them by. */
+function withNames(text: string, contacts: Record<string, Contact>) {
+  return text.replace(/~[a-z]{6}(?:-{1,2}[a-z]{6})*|~[a-z]{3}(?![a-z])/g, (s) =>
+    contacts[s]?.nickname ? `@${contacts[s].nickname}` : s
   );
 }

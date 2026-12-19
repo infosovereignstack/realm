@@ -1,3 +1,4 @@
+import { useSyncing } from './useSyncing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { Contact } from './data';
@@ -5,7 +6,7 @@ import { getOur } from './data';
 import { Avatar, Icon } from './components';
 import { type Mode, ModeSwitch } from './ModeSwitch';
 import type { ShipApp } from './shipApps';
-import { Ship } from './ship';
+import { type PhoneApp, Ship } from './ship';
 import { type RealmAppId, TILES } from './grub/ui';
 
 /** The top bar of Messages and Apps: you, the slider, the connection, settings. */
@@ -28,6 +29,7 @@ export function TopBar({
 }) {
   const our = getOur();
   const [menu, setMenu] = useState(false);
+  const syncing = useSyncing();
   return (
     <header className="bar">
       <button
@@ -75,7 +77,7 @@ export function TopBar({
       )}
       <div className="bar-title">
         <ModeSwitch mode={mode} onChange={onMode} />
-        <span className={`dot ${status}`} title={status} />
+        <span className={`dot ${status}${syncing ? ' syncing' : ''}`} title={syncing ? 'syncing' : status} />
       </div>
       <button className="icon-btn" aria-label="Settings" onClick={onSettings}>
         <Icon name="gear" size={22} />
@@ -117,6 +119,7 @@ export function Apps({
   loading,
   onOpen,
   onOpenRealm,
+  phoneApps,
   top,
 }: {
   apps: ShipApp[];
@@ -124,12 +127,17 @@ export function Apps({
   onOpen: (app: ShipApp) => void;
   /** Realm's own Mail, Calendar and Forum */
   onOpenRealm: (id: RealmAppId) => void;
+  /** Realm OS: the phone's own apps (null on an ordinary phone) */
+  phoneApps?: PhoneApp[] | null;
   top: React.ReactNode;
 }) {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const shown = apps.filter((a) => a.title.toLowerCase().includes(q));
   const realm = (Object.keys(TILES) as RealmAppId[]).filter((id) => TILES[id].title.toLowerCase().includes(q));
+  const phone = (phoneApps ?? []).filter((a) => a.label.toLowerCase().includes(q));
+  const openPhone = (a: PhoneApp) =>
+    Ship.openPhoneApp({ pkg: a.pkg, activity: a.activity }).catch(() => undefined);
 
   // # for anything not A to Z, as the desktop does
   const sections = useMemo(() => {
@@ -157,6 +165,7 @@ export function Apps({
             if (e.key !== 'Enter') return;
             if (realm[0]) onOpenRealm(realm[0]);
             else if (shown[0]) onOpen(shown[0]);
+            else if (phone[0]) openPhone(phone[0]);
           }}
         />
       </div>
@@ -182,7 +191,7 @@ export function Apps({
             ))}
           </div>
         )}
-        {!loading && !shown.length && !realm.length && (
+        {!loading && !shown.length && !realm.length && !phone.length && (
           <div className="empty">
             {query ? 'No apps match' : 'No apps installed on your ship'}
           </div>
@@ -198,6 +207,19 @@ export function Apps({
             ))}
           </div>
         ))}
+        {phone.length > 0 && (
+          <div>
+            <div className="app-letter">This phone</div>
+            {phone.map((a) => (
+              <button key={`${a.pkg}/${a.activity}`} className="row" onClick={() => openPhone(a)}>
+                <span className="app-glyph" style={{ width: 40, height: 40, flex: 'none' }}>
+                  {a.icon && <img src={a.icon} alt="" />}
+                </span>
+                <span className="row-title">{a.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

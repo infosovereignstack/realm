@@ -102,8 +102,11 @@ export function Fragments({
         break;
       case 'ship':
         out.push(
-          <span key={i} className="mention">
-            {nameOf(String(value), contacts)}
+          <span key={i} className="mention" title={String(value)}>
+            {/* a tag, plainly: @ and their name, on a tint */}
+            {contacts[String(value)]?.nickname
+              ? `@${contacts[String(value)]!.nickname}`
+              : String(value)}
           </span>
         );
         break;
