@@ -13,6 +13,7 @@ import ChatService from './chat/chat.service';
 import { FriendsService } from './friends/friends.service';
 import LexiconService from './lexicon/lexicon.service';
 import { PetService } from './pet/pet.service';
+import { GrubberyService } from './grubbery/grubbery.service';
 import { NotesService } from './notes/notes.service';
 import NotificationsService from './notifications/notifications.service';
 import { SettingsService } from './settings/settings.service';
@@ -54,6 +55,7 @@ export class ShipService extends AbstractService<any> {
     settings: SettingsService;
     trunk: TrunkService;
     pet: PetService;
+    grubbery: GrubberyService;
   };
 
   constructor(
@@ -167,6 +169,7 @@ export class ShipService extends AbstractService<any> {
       settings: new SettingsService(this.serviceOptions, this.shipDB.db),
       trunk: new TrunkService(this.serviceOptions),
       pet: new PetService(this.serviceOptions),
+      grubbery: new GrubberyService(this.serviceOptions),
     };
   }
 
@@ -253,6 +256,7 @@ export class ShipService extends AbstractService<any> {
     this.services?.bazaar.reset();
     this.services?.trunk.reset();
     this.services?.pet.reset();
+    this.services?.grubbery.reset();
   }
 
   public async cleanup() {

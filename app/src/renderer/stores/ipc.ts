@@ -18,3 +18,4 @@ export const LexiconIPC = window.lexiconService;
 export const TroveIPC = window.troveService;
 export const TrunkIPC = window.trunkService;
 export const PetIPC = window.petService;
+export const GrubberyIPC = window.grubberyService;

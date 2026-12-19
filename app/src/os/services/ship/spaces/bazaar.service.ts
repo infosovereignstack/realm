@@ -4,6 +4,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { pathToObj } from '../../../lib/path';
 import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
+import { grubberyTiles } from '../grubbery/grubbery.tiles';
 import { petTile } from '../pet/pet.tile';
 import { BazaarUpdateType } from './bazaar.types';
 import { AppPublishersTable } from './tables/appPublishers.table';
@@ -65,6 +66,7 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
     // Realm Pet comes with Realm: its tile is there even before %pet is
     // installed (Realm installs it in the background, switched off).
     this.tables?.appCatalog.addSiteApp(petTile);
+    grubberyTiles.forEach((t) => this.tables?.appCatalog.addSiteApp(t));
     this.sendUpdate({
       type: 'initial',
       payload: this.tables?.appCatalog.getCatalog(),
@@ -110,9 +112,7 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
             type: 'initial',
             payload: this.tables?.appCatalog.getCatalog(),
           });
-          this._addSiteApps().catch((e) =>
-            log.warn('bazaar: site apps', e)
-          );
+          this._addSiteApps().catch((e) => log.warn('bazaar: site apps', e));
           break;
         case 'app-install-update': {
           //  installed, uninstalled, started, etc.

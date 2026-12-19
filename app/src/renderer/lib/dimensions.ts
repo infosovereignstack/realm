@@ -63,6 +63,18 @@ export const DEFAULT_APP_WINDOW_DIMENSIONS: Record<string, Dimensions> = {
     width: 980,
     height: 720,
   },
+  'os-mail': {
+    width: 1240,
+    height: 800,
+  },
+  'os-calendar': {
+    width: 1180,
+    height: 800,
+  },
+  'os-forum': {
+    width: 1100,
+    height: 800,
+  },
   pet: {
     width: 560,
     height: 720,

@@ -99,6 +99,36 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
+  'os-mail': {
+    id: 'os-mail',
+    title: 'Mail',
+    type: 'native',
+    color: '#dce9fb',
+    icon: 'AppIconMail',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
+  'os-calendar': {
+    id: 'os-calendar',
+    title: 'Calendar',
+    type: 'native',
+    color: '#fbe3e1',
+    icon: 'AppIconCalendar',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
+  'os-forum': {
+    id: 'os-forum',
+    title: 'Forum',
+    type: 'native',
+    color: '#ebe4fd',
+    icon: 'AppIconForum',
+    native: {
+      hideTitlebarBorder: true,
+    },
+  },
   pet: {
     id: 'pet',
     title: 'Realm Pet',

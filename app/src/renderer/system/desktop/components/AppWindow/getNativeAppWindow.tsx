@@ -3,10 +3,13 @@ import {
   BrowserToolbar,
   BrowserToolbarProps,
 } from 'renderer/apps/Browser/Toolbar/BrowserToolbar';
-import { StandaloneChatBody } from 'renderer/apps/StandaloneChat/StandaloneChatBody';
-import { PetApp } from 'renderer/apps/Pet/PetApp';
+import { Calendar } from 'renderer/apps/Calendar/Calendar';
+import { Forum } from 'renderer/apps/Forum/Forum';
 import { LexiconApp } from 'renderer/apps/Lexicon/LexiconApp';
+import { Mail } from 'renderer/apps/Mail/Mail';
 import { Notes } from 'renderer/apps/Notes/Notes';
+import { PetApp } from 'renderer/apps/Pet/PetApp';
+import { StandaloneChatBody } from 'renderer/apps/StandaloneChat/StandaloneChatBody';
 import { SystemApp } from 'renderer/apps/System';
 import { TroveApp } from 'renderer/apps/Trove/TroveApp';
 
@@ -18,6 +21,9 @@ export enum NativeAppId {
   Trove = 'os-trove',
   Pet = 'pet',
   Chat = 'os-chat',
+  Mail = 'os-mail',
+  Calendar = 'os-calendar',
+  Forum = 'os-forum',
 }
 
 export const getNativeAppWindow = {
@@ -50,5 +56,17 @@ export const getNativeAppWindow = {
   pet: {
     titlebar: null,
     view: () => <PetApp />,
+  },
+  'os-mail': {
+    titlebar: null,
+    view: () => <Mail />,
+  },
+  'os-calendar': {
+    titlebar: null,
+    view: () => <Calendar />,
+  },
+  'os-forum': {
+    titlebar: null,
+    view: () => <Forum />,
   },
 };
