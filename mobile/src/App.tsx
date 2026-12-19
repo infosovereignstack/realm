@@ -47,6 +47,10 @@ import { Complaint } from './Complaint';
 import { Call } from './Call';
 import { AppScreen, Apps, TopBar } from './Apps';
 import { type ShipApp, loadApps } from './shipApps';
+import { Gate, PERMITS, type RealmAppId } from './grub/ui';
+import { Mail } from './grub/Mail';
+import { Calendar } from './grub/Calendar';
+import { Forum } from './grub/Forum';
 import type { Mode } from './ModeSwitch';
 import {
   type CallState,
@@ -65,7 +69,8 @@ type Screen =
   | 'app'
   | 'new'
   | 'complaint'
-  | 'rooms';
+  | 'rooms'
+  | 'realm';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('starting');
@@ -126,6 +131,10 @@ export default function App() {
   const [apps, setApps] = useState<ShipApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [app, setApp] = useState<ShipApp | null>(null);
+  /** Realm's own Mail, Calendar or Forum, open */
+  const [realmApp, setRealmApp] = useState<RealmAppId | null>(null);
+  /** a mail notification's conversation */
+  const [mailThread, setMailThread] = useState<string | null>(null);
 
   const previewsRef = useRef(previews);
   previewsRef.current = previews;
@@ -324,6 +333,25 @@ export default function App() {
     setScreen('inbox');
   }, []);
 
+  const openRealm = useCallback((id: RealmAppId) => {
+    setRealmApp(id);
+    setScreen('realm');
+  }, []);
+
+  const closeRealm = useCallback(() => {
+    setRealmApp(null);
+    setMailThread(null);
+    // they're listed in Apps: back goes there
+    setMode('apps');
+    setScreen('inbox');
+  }, []);
+
+  const openMail = useCallback((thread: string) => {
+    setMailThread(thread);
+    setRealmApp('mail');
+    setScreen('realm');
+  }, []);
+
   const loadOlderMsgs = useCallback(async () => {
     const c = openRef.current;
     const o = older.current;
@@ -363,6 +391,7 @@ export default function App() {
       if (s.loggedIn && s.ship) start(s.ship);
       else setScreen('login');
       if (s.launchUpdate && s.loggedIn) setScreen('settings');
+      if (s.launchMail && s.loggedIn) openMail(s.launchMail);
       // a newer Realm? (the service also looks every few hours)
       Ship.updateInfo({ check: true })
         .then((i) => setUpdate(i.latest))
@@ -372,6 +401,9 @@ export default function App() {
       if (items.text || items.files.length) setShare(items);
     });
     Ship.addListener('update', (i) => setUpdate(i.latest));
+    Ship.addListener('openMail', (e) => {
+      if (screenRef.current !== 'login' && screenRef.current !== 'starting') openMail(e.thread);
+    });
     Ship.addListener('openUpdate', () => {
       if (screenRef.current !== 'login' && screenRef.current !== 'starting')
         setScreen('settings');
@@ -424,6 +456,7 @@ export default function App() {
       else if (screenRef.current === 'new') setScreen('inbox');
       else if (screenRef.current === 'complaint') setScreen('settings');
       else if (screenRef.current === 'rooms') setScreen('inbox');
+      else if (screenRef.current === 'realm') closeRealm();
       else CapApp.minimizeApp();
     });
     CapApp.addListener('resume', () => {
@@ -727,6 +760,22 @@ export default function App() {
       </>
     );
   }
+  if (screen === 'realm' && realmApp) {
+    return (
+      <>
+        <Gate key={realmApp} id={realmApp} onBack={closeRealm} onOpenPermits={() => openApp(PERMITS)}>
+          {realmApp === 'mail' ? (
+            <Mail contacts={contacts} onExit={closeRealm} openThread={mailThread} />
+          ) : realmApp === 'calendar' ? (
+            <Calendar onExit={closeRealm} />
+          ) : (
+            <Forum contacts={contacts} onExit={closeRealm} />
+          )}
+        </Gate>
+        {overlay}
+      </>
+    );
+  }
   if (screen === 'app' && app) {
     return (
       <>
@@ -808,7 +857,7 @@ export default function App() {
   if (mode === 'apps') {
     return (
       <>
-        <Apps apps={apps} loading={loadingApps} onOpen={openApp} top={top} />
+        <Apps apps={apps} loading={loadingApps} onOpen={openApp} onOpenRealm={openRealm} top={top} />
         {overlay}
       </>
     );

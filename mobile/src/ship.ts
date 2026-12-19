@@ -11,6 +11,7 @@ interface ShipPlugin {
     launchCall: string | null;
     launchAnswer: boolean;
     launchUpdate: boolean;
+    launchMail?: string | null;
   }>;
   login(o: { url: string; code: string }): Promise<{ ship: string }>;
   logout(): Promise<void>;
@@ -112,6 +113,31 @@ interface ShipPlugin {
   appBack(): Promise<{ went: boolean }>;
   reloadApp(): Promise<void>;
   showApp(o: { visible: boolean }): Promise<void>;
+  // Grubbery's apps: Mail, Calendar, Forum (Grubbery.java)
+  http(o: {
+    method?: string;
+    path: string;
+    body?: string;
+    bodyBase64?: string;
+    contentType?: string;
+    accept?: string;
+  }): Promise<{ status: number; text: string; contentType?: string; location?: string }>;
+  keepOpen(o: { id: string; path: string }): Promise<void>;
+  keepClose(o: { id: string }): Promise<void>;
+  addListener(
+    event: 'keep',
+    fn: (e: { id: string; event: string; data: string }) => void
+  ): Promise<PluginListenerHandle>;
+  saveFile(o: { path: string; name: string; mime: string }): Promise<{
+    status: number;
+    uri?: string;
+    error?: string;
+  }>;
+  openFile(o: { uri: string; mime: string }): Promise<void>;
+  addListener(
+    event: 'openMail',
+    fn: (e: { thread: string }) => void
+  ): Promise<PluginListenerHandle>;
   // the phone, for complaints
   deviceInfo(): Promise<{ manufacturer: string; model: string; android: string }>;
   // "Unable to reach ship" (ShipService.java)

@@ -251,6 +251,83 @@ public class ShipClient {
         return null;
     }
 
+    /** What the ship answered a plain request: everything Grubbery's apps need. */
+    public static class Answer {
+        public int status;
+        public String contentType;
+        /** where a redirect went (Lattice's forms answer 303) */
+        public String location;
+        public String disposition;
+        public byte[] body;
+    }
+
+    /**
+     * Any request to the ship with our login (Grubbery's apps: Mail, Calendar,
+     * Forum). Redirects are handed back, not followed; a lapsed login is
+     * renewed once.
+     */
+    public Answer request(String method, String path, byte[] body, String contentType, String accept) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = open(method, path);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("Accept", accept == null ? "application/json" : accept);
+            if (body != null) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", contentType == null ? "application/octet-stream" : contentType);
+                c.setFixedLengthStreamingMode(body.length);
+                try (java.io.OutputStream out = c.getOutputStream()) {
+                    out.write(body);
+                }
+            }
+            int st = c.getResponseCode();
+            if ((st == 401 || st == 403) && attempt == 0) {
+                c.disconnect();
+                relogin();
+                continue;
+            }
+            Answer a = new Answer();
+            a.status = st;
+            a.contentType = c.getContentType();
+            a.location = c.getHeaderField("Location");
+            a.disposition = c.getHeaderField("Content-Disposition");
+            InputStream in = st >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            c.disconnect();
+            a.body = out.toByteArray();
+            return a;
+        }
+        throw new IOException("not logged in");
+    }
+
+    /**
+     * A server-sent event stream from the ship (Grubbery's /keep), open and
+     * answering 200; the caller reads it and disconnects.
+     */
+    public HttpURLConnection openStream(String path) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = open("GET", path);
+            c.setReadTimeout(0);
+            c.setRequestProperty("Accept", "text/event-stream");
+            int st = c.getResponseCode();
+            if ((st == 401 || st == 403) && attempt == 0) {
+                c.disconnect();
+                relogin();
+                continue;
+            }
+            if (st != 200) {
+                c.disconnect();
+                throw new IOException("stream " + st);
+            }
+            return c;
+        }
+        throw new IOException("not logged in");
+    }
+
     /** Sends channel actions, making the channel if it isn't there yet. */
     private void put(JSONArray actions) throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {

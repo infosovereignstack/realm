@@ -45,6 +45,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     private String launchCall;
     private boolean launchAnswer;
     private boolean launchUpdate;
+    private String launchMail;
     /** A ship app open over the page (AppView), and its file picker for uploads. */
     private AppView appView;
     private ActivityResultLauncher<Intent> filePicker;
@@ -64,6 +65,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         launchCall = start.getStringExtra("call");
         launchAnswer = start.getBooleanExtra("answer", false);
         launchUpdate = start.getBooleanExtra("update", false);
+        launchMail = start.getStringExtra("mail");
         takeShare(start);
         if (client.isLoggedIn()) ShipService.start(getContext());
         // registered now, while the activity is being made, as Android requires
@@ -191,6 +193,12 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
             notifyListeners("call", o, true);
         }
         if (intent.getBooleanExtra("update", false)) notifyListeners("openUpdate", new JSObject(), true);
+        String mail = intent.getStringExtra("mail");
+        if (mail != null) {
+            JSObject o = new JSObject();
+            o.put("thread", mail);
+            notifyListeners("openMail", o, true);
+        }
         String chat = intent.getStringExtra("open");
         if (chat != null) {
             JSObject o = new JSObject();
@@ -286,6 +294,154 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
                 call.reject(e.getMessage() == null ? "unreachable" : e.getMessage());
             }
         });
+    }
+
+    // ---------------------------------------------------------------
+    // Grubbery's apps: Mail, Calendar, Forum (Grubbery.java)
+
+    /**
+     * A request to one of Grubbery's apps with our login. The body is text,
+     * or bytes as base64 (an attachment); the answer comes back as text.
+     */
+    @PluginMethod
+    public void http(PluginCall call) {
+        String method = call.getString("method", "GET");
+        String path = call.getString("path", "");
+        String text = call.getString("body");
+        String b64 = call.getString("bodyBase64");
+        String type = call.getString("contentType");
+        String accept = call.getString("accept", "application/json");
+        if (!Grubbery.allowed(path)) {
+            call.reject("not an app route", "forbidden");
+            return;
+        }
+        io.execute(() -> {
+            JSObject o = new JSObject();
+            try {
+                byte[] body = b64 != null
+                        ? android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        : text != null ? text.getBytes(java.nio.charset.StandardCharsets.UTF_8) : null;
+                ShipClient.Answer a = client.request(method, path, body, type, accept);
+                o.put("status", a.status);
+                o.put("contentType", a.contentType == null ? "" : a.contentType);
+                if (a.location != null) o.put("location", a.location);
+                o.put("text", new String(a.body, java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                // out of reach: status 0, as a fetch that never got an answer
+                o.put("status", 0);
+                o.put("text", e.getMessage() == null ? "unreachable" : e.getMessage());
+            }
+            call.resolve(o);
+        });
+    }
+
+    private final java.util.Map<String, java.util.concurrent.atomic.AtomicBoolean> keeps =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Follows a Grubbery /keep stream, sending each frame as a 'keep' event
+     * under [id], and starting again (with a growing pause) when it drops,
+     * as StarTram drops long streams every minute or so.
+     */
+    @PluginMethod
+    public void keepOpen(PluginCall call) {
+        String id = call.getString("id", "");
+        String path = call.getString("path", "");
+        if (!Grubbery.allowed(path) || id.isEmpty()) {
+            call.reject("not an app route", "forbidden");
+            return;
+        }
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean old = keeps.put(id, stop);
+        if (old != null) old.set(true);
+        Thread t = new Thread(() -> {
+            long wait = 3000;
+            while (!stop.get()) {
+                long began = System.currentTimeMillis();
+                try {
+                    java.net.HttpURLConnection c = client.openStream(path);
+                    Grubbery.readEvents(c, stop, (event, data) -> {
+                        JSObject o = new JSObject();
+                        o.put("id", id);
+                        o.put("event", event);
+                        o.put("data", data);
+                        notifyListeners("keep", o);
+                    });
+                } catch (Exception e) {
+                    if (stop.get()) break;
+                }
+                if (stop.get()) break;
+                if (System.currentTimeMillis() - began > 10000) wait = 3000;
+                try {
+                    Thread.sleep((long) (wait * (0.5 + Math.random())));
+                } catch (InterruptedException e) {
+                    break;
+                }
+                wait = Math.min(wait * 2, 30000);
+            }
+        }, "keep-" + id);
+        t.setDaemon(true);
+        t.start();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void keepClose(PluginCall call) {
+        java.util.concurrent.atomic.AtomicBoolean stop = keeps.remove(call.getString("id", ""));
+        if (stop != null) stop.set(true);
+        call.resolve();
+    }
+
+    /**
+     * Fetches an attachment and saves it to Downloads. 409 means the ship
+     * hasn't fetched its bytes from the sender yet.
+     */
+    @PluginMethod
+    public void saveFile(PluginCall call) {
+        String path = call.getString("path", "");
+        String name = call.getString("name", "attachment");
+        String mime = call.getString("mime", "application/octet-stream");
+        if (!Grubbery.allowed(path)) {
+            call.reject("not an app route", "forbidden");
+            return;
+        }
+        io.execute(() -> {
+            JSObject o = new JSObject();
+            try {
+                ShipClient.Answer a = client.request("GET", path, null, null, "*/*");
+                o.put("status", a.status);
+                if (a.status == 200) {
+                    Uri uri = Grubbery.save(getContext(), name, mime, a.body);
+                    o.put("uri", uri.toString());
+                }
+                call.resolve(o);
+            } catch (Exception e) {
+                o.put("status", 0);
+                o.put("error", e.getMessage() == null ? "could not be saved" : e.getMessage());
+                call.resolve(o);
+            }
+        });
+    }
+
+    /** Opens a saved attachment in whichever app the phone uses for it. */
+    @PluginMethod
+    public void openFile(PluginCall call) {
+        String uri = call.getString("uri", "");
+        String mime = call.getString("mime", "*/*");
+        if (!uri.startsWith("content://")) {
+            call.reject("not a saved file");
+            return;
+        }
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(Uri.parse(uri), mime);
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(Intent.createChooser(view, null)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("No app on this phone opens this kind of file.");
+        }
     }
 
     @PluginMethod
@@ -650,6 +806,8 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         o.put("launchAnswer", launchAnswer);
         o.put("launchUpdate", launchUpdate);
         launchUpdate = false;
+        o.put("launchMail", launchMail);
+        launchMail = null;
         launchChat = null;
         launchCall = null;
         launchAnswer = false;
@@ -748,7 +906,9 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     @PluginMethod
     public void setOpenChat(PluginCall call) {
         ShipService.openChat = call.getString("chat");
-        if (ShipService.openChat != null) {
+        if (ShipService.MAIL_TAG.equals(ShipService.openChat)) {
+            ShipService.clearMail(getContext());
+        } else if (ShipService.openChat != null) {
             // its notifications are read now
             androidx.core.app.NotificationManagerCompat.from(getContext())
                     .cancel(ShipService.openChat, ShipService.openChat.hashCode());

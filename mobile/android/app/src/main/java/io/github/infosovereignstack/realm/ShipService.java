@@ -45,6 +45,9 @@ public class ShipService extends Service implements ShipClient.Listener {
     static final String CH_CONNECTION = "connection";
     static final String CH_MESSAGES = "messages";
     static final String CH_REACH = "reach";
+    static final String CH_MAIL = "mail";
+    /** The tag of mail notifications, and the "open chat" while Mail is on screen. */
+    static final String MAIL_TAG = "realm:mail";
     static final String CH_REACH_ALARM = "reach-alarm";
     private static final int ONGOING_ID = 1;
     private static final int REACH_ID = 7;
@@ -92,6 +95,9 @@ public class ShipService extends Service implements ShipClient.Listener {
         NotificationChannel msgs = new NotificationChannel(CH_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH);
         msgs.setDescription("Direct messages and mentions, as you set them in Tlon");
         nm.createNotificationChannel(msgs);
+        NotificationChannel mail = new NotificationChannel(CH_MAIL, "Mail", NotificationManager.IMPORTANCE_HIGH);
+        mail.setDescription("New mail in your inbox (Realm's Mail, on Auspex)");
+        nm.createNotificationChannel(mail);
         NotificationChannel reach = new NotificationChannel(CH_REACH, "Unable to reach ship", NotificationManager.IMPORTANCE_HIGH);
         reach.setDescription("When Realm has been out of touch with your ship for the time you chose");
         nm.createNotificationChannel(reach);
@@ -208,6 +214,7 @@ public class ShipService extends Service implements ShipClient.Listener {
             }
             client.subscribe("activity", "/v4/notifications");
             checkReach();
+            if (System.currentTimeMillis() - mailCheckedAt > 30 * 60 * 1000) startMail();
             if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) {
                 refreshNames();
                 checkTrunk();
@@ -254,6 +261,7 @@ public class ShipService extends Service implements ShipClient.Listener {
             }
         }
         exec.shutdownNow();
+        mailStop.set(true);
         super.onDestroy();
     }
 
@@ -303,6 +311,118 @@ public class ShipService extends Service implements ShipClient.Listener {
         try {
             NotificationManagerCompat.from(this).notify(ONGOING_ID, ongoing(status));
         } catch (SecurityException ignored) {
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // mail: Auspex's mailbox stream, and a notification for new unread mail
+
+    private final java.util.concurrent.atomic.AtomicBoolean mailStop = new java.util.concurrent.atomic.AtomicBoolean(true);
+    private volatile long mailCheckedAt = 0;
+
+    /** Follows the mailbox while Auspex answers; looks again every half hour if it doesn't. */
+    private void startMail() {
+        mailCheckedAt = System.currentTimeMillis();
+        if (!mailStop.get()) return;
+        try {
+            ShipClient.Answer a = client.request("GET", "/apps/auspex/api/whoami", null, null, "application/json");
+            if (a.status != 200) return;
+        } catch (Exception e) {
+            return;
+        }
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+        mailStop.set(false);
+        Thread t = new Thread(() -> {
+            long wait = 5000;
+            while (!stop.get() && !mailStop.get() && client.isLoggedIn()) {
+                long began = System.currentTimeMillis();
+                try {
+                    java.net.HttpURLConnection c = client.openStream(Grubbery.MAIL_BEACON);
+                    // every frame (the first one too: mail may have come while we weren't listening)
+                    Grubbery.readEvents(c, mailStop, (event, data) -> checkMail());
+                } catch (Exception e) {
+                    Log.i(TAG, "mail stream: " + e.getMessage());
+                }
+                if (mailStop.get()) break;
+                if (System.currentTimeMillis() - began > 20000) wait = 5000;
+                try {
+                    Thread.sleep(wait);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                wait = Math.min(wait * 2, 5 * 60 * 1000);
+            }
+            mailStop.set(true);
+        }, "realm-mail");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Unread inbox mail newer than any we've told of: one notification each. */
+    private void checkMail() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("realm-mail", MODE_PRIVATE);
+            long seen = prefs.getLong("seen", 0);
+            ShipClient.Answer a = client.request("GET", "/apps/auspex/api/inbox?view=inbox&limit=20", null, null, "application/json");
+            if (a.status != 200) return;
+            JSONObject page = new JSONObject(new String(a.body, java.nio.charset.StandardCharsets.UTF_8));
+            JSONArray threads = page.optJSONArray("threads");
+            if (threads == null) return;
+            long newest = seen;
+            for (int i = 0; i < threads.length(); i++) {
+                JSONObject t = threads.getJSONObject(i);
+                long last = t.optLong("last", 0);
+                newest = Math.max(newest, last);
+                // the first time: what's there already isn't news
+                if (seen == 0 || last <= seen || !t.optBoolean("unread", false)) continue;
+                String from = t.optString("from", "");
+                if (from.equals(client.getShip())) continue;
+                if (appVisible && MAIL_TAG.equals(openChat)) continue;
+                notifyMail(t.optString("id"), from, t.optString("subject", ""), t.optString("snippet", ""), t.optBoolean("forged", false));
+            }
+            if (newest > seen || seen == 0) prefs.edit().putLong("seen", Math.max(newest, seen == 0 ? System.currentTimeMillis() : newest)).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "mail check", e);
+        }
+    }
+
+    private void notifyMail(String thread, String from, String subject, String snippet, boolean forged) {
+        String who = nicknames.containsKey(from) ? nicknames.get(from) : from;
+        String title = forged ? who + " (forged)" : who;
+        String line = subject.isEmpty() ? "(no subject)" : subject;
+        String text = snippet.isEmpty() ? line : line + "\n" + snippet;
+        Intent i = new Intent(this, MainActivity.class);
+        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        i.putExtra("mail", thread);
+        PendingIntent open = PendingIntent.getActivity(this, ("mail" + thread).hashCode(), i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CH_MAIL)
+                .setSmallIcon(R.drawable.ic_stat_realm)
+                .setContentTitle(title)
+                .setContentText(line)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_EMAIL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setColor(0xFF3D8BFF)
+                .setGroup(MAIL_TAG)
+                .setContentIntent(open);
+        try {
+            NotificationManagerCompat.from(this).notify(MAIL_TAG, thread.hashCode(), b.build());
+        } catch (SecurityException e) {
+            Log.w(TAG, "notifications not allowed", e);
+        }
+    }
+
+    /** Mail is on screen: its notifications are seen. */
+    static void clearMail(Context ctx) {
+        if (Build.VERSION.SDK_INT < 23) return;
+        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+        try {
+            for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) {
+                if (MAIL_TAG.equals(n.getTag())) nm.cancel(n.getTag(), n.getId());
+            }
+        } catch (Exception ignored) {
         }
     }
 

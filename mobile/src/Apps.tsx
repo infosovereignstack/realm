@@ -6,6 +6,7 @@ import { Avatar, Icon } from './components';
 import { type Mode, ModeSwitch } from './ModeSwitch';
 import type { ShipApp } from './shipApps';
 import { Ship } from './ship';
+import { type RealmAppId, TILES } from './grub/ui';
 
 /** The top bar of Messages and Apps: you, the slider, the connection, settings. */
 export function TopBar({
@@ -115,16 +116,20 @@ export function Apps({
   apps,
   loading,
   onOpen,
+  onOpenRealm,
   top,
 }: {
   apps: ShipApp[];
   loading: boolean;
   onOpen: (app: ShipApp) => void;
+  /** Realm's own Mail, Calendar and Forum */
+  onOpenRealm: (id: RealmAppId) => void;
   top: React.ReactNode;
 }) {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const shown = apps.filter((a) => a.title.toLowerCase().includes(q));
+  const realm = (Object.keys(TILES) as RealmAppId[]).filter((id) => TILES[id].title.toLowerCase().includes(q));
 
   // # for anything not A to Z, as the desktop does
   const sections = useMemo(() => {
@@ -149,7 +154,9 @@ export function Apps({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && shown[0]) onOpen(shown[0]);
+            if (e.key !== 'Enter') return;
+            if (realm[0]) onOpenRealm(realm[0]);
+            else if (shown[0]) onOpen(shown[0]);
           }}
         />
       </div>
@@ -159,7 +166,23 @@ export function Apps({
             <span className="spinner dark" />
           </div>
         )}
-        {!loading && !shown.length && (
+        {realm.length > 0 && (
+          <div>
+            <div className="app-letter">Realm</div>
+            {realm.map((id) => (
+              <button key={id} className="row" onClick={() => onOpenRealm(id)}>
+                <span className="app-glyph realm" style={{ width: 40, height: 40, borderRadius: 10, background: TILES[id].color, flex: 'none' }}>
+                  <img src={TILES[id].image} alt="" />
+                </span>
+                <span className="row-main">
+                  <span className="row-title" style={{ display: 'block' }}>{TILES[id].title}</span>
+                  <span className="row-sub" style={{ display: 'block' }}>{TILES[id].blurb}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {!loading && !shown.length && !realm.length && (
           <div className="empty">
             {query ? 'No apps match' : 'No apps installed on your ship'}
           </div>
