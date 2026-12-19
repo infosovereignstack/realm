@@ -21,17 +21,42 @@
 // same connection carries play, pause and seek, who is watching, and
 // chat. Other clients ignore signals whose ids they don't know, so a
 // Theater never rings anyone.
+//
+// Instead of streaming, the host can give everyone a copy of the file
+// first (sent over the same connection, saved to disk by the main
+// process), or show a link (a video file or YouTube) that everyone loads
+// themselves. Then each computer plays its own and follows the host's
+// play, pause and seek.
+//
+// Pals find a Public or Friends Theater on their home screen: it is
+// announced as a %trunk line named realm-theater whose members are our
+// mutual pals. %trunk tells each member once when it opens, changes or
+// closes, and their ship keeps the list, so nobody polls anyone.
 import { action, makeObservable, observable, runInAction } from 'mobx';
 
-import type { TrunkSig } from 'os/services/ship/trunk/trunk.types';
+import type {
+  TrunkHostedRoom,
+  TrunkLine,
+  TrunkSig,
+} from 'os/services/ship/trunk/trunk.types';
 import type { RoomsStore } from 'renderer/apps/Rooms/store/RoomsStore';
 import { fingerprint } from 'renderer/apps/Rooms/store/trunkProtocol';
-import { TrunkIPC } from 'renderer/stores/ipc';
+import { FriendsIPC, TheaterIPC, TrunkIPC } from 'renderer/stores/ipc';
+
+import {
+  Player,
+  VideoPlayer,
+  youTubeId,
+  YouTubePlayer,
+  youTubeStart,
+} from './players';
 
 const SIG = 'theater/';
 const INVITE = 'theater/invite/';
 const INVITE_SDP = 'realm-theater:';
 const SEEN = 'theater/seen/';
+/** the %trunk line that tells pals our Theater is open */
+export const THEATER_LINE = 'realm-theater';
 const PING = 'theater/ping/';
 
 const MAX_VIEWERS = 8;
@@ -48,6 +73,21 @@ const CHECK_EVERY_MS = 120_000;
 /** how long before a viewer says the host's Realm hasn't answered */
 const SEEN_WAIT_MS = 15_000;
 const INVITE_ACK_MS = 20_000;
+
+/** a copy goes out in pieces this big (Chromium takes up to 256 KiB) */
+const PIECE = 64 * 1024;
+const READ_SIZE = 1024 * 1024;
+const BUFFER_HIGH = 8 * 1024 * 1024;
+const BUFFER_LOW = 2 * 1024 * 1024;
+/** and is written to disk in batches this big */
+const WRITE_BATCH = 4 * 1024 * 1024;
+const PROGRESS_EVERY_MS = 500;
+const FOLLOW_EVERY_MS = 1_000;
+const PALS_TTL_MS = 60_000;
+/** how long a link or YouTube gets to start loading */
+const READY_MS = 25_000;
+/** re-check (locally) whether our pals changed while hosting */
+const ANNOUNCE_CHECK_MS = 10 * 60_000;
 
 const DEAF =
   "Realm isn't hearing back from your ship, so friends' join requests and invitations can't reach you. Quit and reopen Realm. If that doesn't help, check that %trunk is running on your ship.";
@@ -68,6 +108,21 @@ const sigIdOf = (sig: TrunkSig): string =>
     : 'reject' in sig
     ? sig.reject.id
     : sig.hangup.id;
+
+const withTimeout = <T>(p: Promise<T>, ms: number) =>
+  new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timed out')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
 
 /** '~sampel-palnet', 'sampel-palnet', ' ~Sampel-Palnet ' → '~sampel-palnet' */
 export const normalizeShip = (raw: string) => {
@@ -131,17 +186,32 @@ const notify = (title: string, body: string) => {
   }
 };
 
+/** who comes straight in; everyone else knocks */
+export type Access = 'public' | 'friends' | 'invite';
+/** how a file reaches everyone */
+export type Delivery = 'stream' | 'copy';
+/** where everyone's picture comes from */
+export type Source =
+  | { kind: 'stream' }
+  | { kind: 'copy'; id: string; name: string; size: number }
+  | { kind: 'link'; url: string }
+  | { kind: 'youtube'; video: string };
+
 export type MovieState = {
   title: string;
   playing: boolean;
   position: number;
   duration: number;
+  /** missing from a 0.0.22 host: it streamed */
+  source?: Source;
 };
 export type MovieControl = {
   action: 'play' | 'pause' | 'seek';
   position?: number;
 };
-export type Member = { ship: string; mic: boolean };
+/** got: how much of a copy they have (0..1), -1 if they can't keep one */
+export type Member = { ship: string; mic: boolean; got?: number | null };
+export type PalTheater = { host: string; title: string };
 export type ChatLine = { from: string; text: string; time: number };
 export type Knock = { ship: string; id: string; sdp: string; at: number };
 export type Invite = { host: string; title: string; at: number };
@@ -158,6 +228,10 @@ type Viewer = {
   mix: MediaStreamAudioDestinationNode | null;
   voiceEl: HTMLAudioElement | null;
   source: MediaStreamAudioSourceNode | null;
+  /** the copy they're getting or have, and how much */
+  copyId: string | null;
+  got: number | null;
+  fileDc: RTCDataChannel | null;
 };
 
 type Joined = {
@@ -175,7 +249,10 @@ type Msg =
       title: string;
       movie: MovieState | null;
       chat: ChatLine[];
+      hostOnly?: boolean;
     }
+  | { t: 'settings'; hostOnly: boolean }
+  | { t: 'progress'; id: string; got: number }
   | { t: 'roster'; roster: Member[] }
   | { t: 'movie'; movie: MovieState | null }
   | { t: 'chat'; from?: string; text: string; time?: number }
@@ -205,9 +282,22 @@ export class TheaterStore {
   @observable savedTitle = '';
   /** viewer: the film as it arrives */
   @observable filmStream: MediaStream | null = null;
-  /** host: the element playing the file */
-  @observable movieEl: HTMLVideoElement | null = null;
+  /** what plays here: the host's film, or a viewer's own copy or link */
+  @observable player: Player | null = null;
+  /** bumped when the player changes state, to redraw controls */
+  @observable playerTick = 0;
   @observable movieTitle = '';
+  /** host: who comes straight in */
+  @observable access: Access = 'friends';
+  /** host: stream the file, or give everyone a copy first */
+  @observable delivery: Delivery = 'stream';
+  /** only the host plays, pauses and skips */
+  @observable hostOnly = false;
+  /** viewer: our copy so far, while it arrives */
+  @observable copy: { got: number; size: number; failed?: string } | null =
+    null;
+  /** Theaters our pals have open, as their ships told ours */
+  @observable palTheaters: PalTheater[] = [];
   /** whether a signal to our own ship came back: null until checked */
   @observable hearing: boolean | null = null;
 
@@ -219,6 +309,16 @@ export class TheaterStore {
   private stateTimer: ReturnType<typeof setInterval> | null = null;
   private capture: MediaStream | null = null;
   private movieUrl: string | null = null;
+  /** what everyone plays now (host), or what the host said (viewer) */
+  private source: Source | null = null;
+  /** host: the file a copy is made from */
+  private copyFile: File | null = null;
+  /** viewer: the copy we keep, by id */
+  private localCopy: string | null = null;
+  private followTimer: ReturnType<typeof setInterval> | null = null;
+  private pals: { at: number; set: Set<string> } | null = null;
+  /** the line we last announced, so an unchanged one isn't sent again */
+  private announced: string | null = null;
   private ac: AudioContext | null = null;
   private micStream: MediaStream | null = null;
   private micGain: GainNode | null = null;
@@ -241,6 +341,13 @@ export class TheaterStore {
       if (this.ready && (this.windowOpen || this.mode === 'hosting'))
         this.checkLine();
     }, CHECK_EVERY_MS);
+    // pals added or removed while we host: the line follows, if it changed
+    setInterval(() => {
+      if (this.mode === 'hosting') this.announce(true);
+    }, ANNOUNCE_CHECK_MS);
+    window.addEventListener('beforeunload', () => {
+      if (this.announced !== null) TrunkIPC.closeRoom(THEATER_LINE);
+    });
   }
 
   @action
@@ -278,6 +385,10 @@ export class TheaterStore {
       this.recent = Array.isArray(raw.recent) ? raw.recent.slice(0, 8) : [];
       this.invited = Array.isArray(raw.invited) ? raw.invited : [];
       this.savedTitle = typeof raw.title === 'string' ? raw.title : '';
+      if (['public', 'friends', 'invite'].includes(raw.access))
+        this.access = raw.access;
+      if (['stream', 'copy'].includes(raw.delivery))
+        this.delivery = raw.delivery;
     } catch (e) {
       this.recent = [];
       this.invited = [];
@@ -291,6 +402,8 @@ export class TheaterStore {
         recent: this.recent,
         invited: this.invited,
         title: this.savedTitle,
+        access: this.access,
+        delivery: this.delivery,
       })
     );
   }
@@ -446,6 +559,7 @@ export class TheaterStore {
     this.save();
     this.publishRoster();
     this.checkLine();
+    this.announce();
   }
 
   @action
@@ -466,6 +580,8 @@ export class TheaterStore {
     this.movie = null;
     this.title = '';
     this.host = '';
+    this.hostOnly = false;
+    this.announce();
   }
 
   @action
@@ -488,10 +604,22 @@ export class TheaterStore {
       this.send(from, { reject: { id, reason: 'full' } });
       return;
     }
-    if (this.invited.includes(from)) {
-      this.admit(from, id, sdp);
-      return;
-    }
+    this.mayComeIn(from).then((yes) => {
+      if (this.mode !== 'hosting') return;
+      if (yes) this.admit(from, id, sdp);
+      else this.knock(from, id, sdp);
+    });
+  }
+
+  /** Public lets anyone in, Friends our mutual pals, and always the invited. */
+  private async mayComeIn(ship: string) {
+    if (this.access === 'public' || this.invited.includes(ship)) return true;
+    if (this.access === 'friends') return (await this.loadPals()).has(ship);
+    return false;
+  }
+
+  @action
+  private knock(from: string, id: string, sdp: string) {
     const knock = { ship: from, id, sdp, at: Date.now() };
     this.knocks.push(knock);
     this.knockTimers.set(
@@ -554,6 +682,9 @@ export class TheaterStore {
       mix: null,
       voiceEl: null,
       source: null,
+      copyId: null,
+      got: null,
+      fileDc: null,
     };
     this.viewers.set(ship, v);
     pc.ondatachannel = (e) => this.hostChannel(v, e.channel);
@@ -616,8 +747,10 @@ export class TheaterStore {
         title: this.title,
         movie: this.movieState(),
         chat: this.chat.slice(-50),
+        hostOnly: this.hostOnly,
       });
       this.publishRoster();
+      this.sendCopy(v);
     };
     dc.onclose = () => this.dropViewer(v.ship, v.id);
     dc.onmessage = (e) => {
@@ -628,7 +761,14 @@ export class TheaterStore {
         return;
       }
       if (msg.t === 'control') {
+        if (this.hostOnly) return;
         this.applyControl({ action: msg.action, position: msg.position });
+      } else if (msg.t === 'progress') {
+        if (this.source?.kind !== 'copy' || msg.id !== this.source.id) return;
+        const got = Number(msg.got);
+        v.got = got < 0 ? -1 : Math.max(0, Math.min(1, got));
+        if (v.got === 1 || v.got === -1) v.fileDc?.close();
+        this.publishRoster();
       } else if (msg.t === 'chat') {
         this.addChat(v.ship, msg.text);
       } else if (msg.t === 'mic') {
@@ -657,6 +797,7 @@ export class TheaterStore {
       // already disconnected
     }
     if (v.voiceEl) v.voiceEl.srcObject = null;
+    v.fileDc?.close();
     v.dc?.close();
     v.pc.close();
   }
@@ -672,9 +813,13 @@ export class TheaterStore {
   @action
   private publishRoster() {
     if (this.mode !== 'hosting') return;
-    const roster: Member[] = [{ ship: this.ourId, mic: this.micOn }];
+    const copying = this.source?.kind === 'copy';
+    const roster: Member[] = [
+      { ship: this.ourId, mic: this.micOn, got: copying ? 1 : null },
+    ];
     this.viewers.forEach((v) => {
-      if (v.open) roster.push({ ship: v.ship, mic: v.mic });
+      if (v.open)
+        roster.push({ ship: v.ship, mic: v.mic, got: copying ? v.got : null });
     });
     this.roster = roster;
     this.broadcast({ t: 'roster', roster });
@@ -762,23 +907,20 @@ export class TheaterStore {
 
   // ------------------ the film (host) ------------------ //
 
+  /** Show a file: streamed, or as a copy for everyone, per `delivery`. */
   async startMovie(file: File) {
     if (this.mode !== 'hosting') return;
     this.stopMovie(false);
     runInAction(() => (this.error = null));
     const url = URL.createObjectURL(file);
-    const el = document.createElement('video');
-    el.src = url;
-    el.playsInline = true;
-    el.preload = 'auto';
-    const title = file.name.replace(/\.[^.]+$/, '');
+    const p = new VideoPlayer(url, () => this.onPlayerChange());
+    const copying = this.delivery === 'copy';
     try {
-      await new Promise<void>((resolve, reject) => {
-        el.onloadedmetadata = () => resolve();
-        el.onerror = () => reject(new Error('unplayable'));
-      });
-      await el.play();
+      await p.ready;
+      // a copy waits for the host's play, so everyone can get it first
+      if (!copying) await p.el.play();
     } catch (e) {
+      p.destroy();
       URL.revokeObjectURL(url);
       runInAction(
         () =>
@@ -786,25 +928,131 @@ export class TheaterStore {
       );
       return;
     }
-    const cap: MediaStream = (el as any).captureStream();
-    // a captured element swaps its tracks when it seeks past the end or
-    // restarts; send whatever it has now
-    cap.onaddtrack = () => this.viewers.forEach((v) => this.fillFilm(v));
-    cap.onremovetrack = () => this.viewers.forEach((v) => this.fillFilm(v));
-    this.capture = cap;
+    if (this.mode !== 'hosting') {
+      p.destroy();
+      URL.revokeObjectURL(url);
+      return;
+    }
     this.movieUrl = url;
-    const tell = () => this.sendMovieState();
-    ['play', 'pause', 'seeked', 'ended', 'ratechange'].forEach((ev) =>
-      el.addEventListener(ev, tell)
-    );
-    runInAction(() => {
-      this.movieEl = el;
-      this.movieTitle = title;
-    });
+    if (copying) {
+      this.copyFile = file;
+      this.source = {
+        kind: 'copy',
+        id: nonce(),
+        name: file.name,
+        size: file.size,
+      };
+    } else {
+      const cap: MediaStream = (p.el as any).captureStream();
+      // a captured element swaps its tracks when it seeks past the end or
+      // restarts; send whatever it has now
+      cap.onaddtrack = () => this.viewers.forEach((v) => this.fillFilm(v));
+      cap.onremovetrack = () => this.viewers.forEach((v) => this.fillFilm(v));
+      this.capture = cap;
+      this.source = { kind: 'stream' };
+    }
+    this.showPlayer(p, file.name.replace(/\.[^.]+$/, ''));
     this.viewers.forEach((v) => this.fillFilm(v));
-    this.stateTimer = setInterval(tell, STATE_EVERY_MS);
+    if (copying) {
+      this.viewers.forEach((v) => this.sendCopy(v));
+      this.publishRoster();
+    }
+    this.watchForSilence(p, file.name);
+  }
+
+  /**
+   * Show a link: a video file anyone can load, or a YouTube video. Every
+   * computer loads it itself and follows the host.
+   */
+  async startLink(raw: string): Promise<boolean> {
+    if (this.mode !== 'hosting') return false;
+    let url: URL;
+    try {
+      url = new URL(raw.trim());
+      if (url.protocol !== 'https:' && url.protocol !== 'http:')
+        throw new Error('not a web link');
+    } catch (e) {
+      runInAction(
+        () =>
+          (this.error =
+            "That isn't a link Realm can play. Paste a YouTube link, or a link to a video file (MP4 or WebM).")
+      );
+      return false;
+    }
+    this.stopMovie(false);
+    runInAction(() => (this.error = null));
+    const yt = youTubeId(url);
+    const source: Source = yt
+      ? { kind: 'youtube', video: yt }
+      : { kind: 'link', url: url.href };
+    const p = this.playerFor(source);
+    if (yt) {
+      // YouTube's frame loads only on the stage: show it, then wait
+      this.source = source;
+      const start = youTubeStart(url);
+      if (start) p.seek(start);
+      p.play();
+      this.showPlayer(p, 'YouTube video');
+    }
+    try {
+      await withTimeout(p.ready, READY_MS);
+    } catch (e) {
+      if (this.player === p) this.stopMovie();
+      else p.destroy();
+      runInAction(
+        () =>
+          (this.error = yt
+            ? "YouTube won't play that video here. Its owner may not allow it outside YouTube."
+            : "Realm can't play that link. It needs to be a video file (MP4 or WebM), or a YouTube video.")
+      );
+      return false;
+    }
+    if (this.mode !== 'hosting' || (yt && this.player !== p)) {
+      if (!yt) p.destroy();
+      return false;
+    }
+    if (yt && p instanceof YouTubePlayer && p.title)
+      runInAction(() => (this.movieTitle = p.title.slice(0, 120)));
+    if (!yt) {
+      this.source = source;
+      const name = decodeURIComponent(
+        url.pathname.split('/').pop() || url.hostname
+      );
+      this.showPlayer(p, name.replace(/\.[^.]+$/, '').slice(0, 120));
+      p.play();
+    }
     this.sendMovieState();
-    this.watchForSilence(el, file.name);
+    return true;
+  }
+
+  private playerFor(source: Source): Player {
+    const changed = () => this.onPlayerChange();
+    if (source.kind === 'youtube')
+      return new YouTubePlayer(source.video, changed, (code) =>
+        runInAction(
+          () =>
+            (this.error =
+              code === 101 || code === 150 || code === 153
+                ? "This video's owner doesn't allow it to play outside YouTube."
+                : "YouTube couldn't play this video.")
+        )
+      );
+    if (source.kind === 'link') return new VideoPlayer(source.url, changed);
+    throw new Error('no player for that');
+  }
+
+  @action
+  private showPlayer(p: Player, title: string) {
+    this.player = p;
+    this.movieTitle = title;
+    this.stateTimer = setInterval(() => this.sendMovieState(), STATE_EVERY_MS);
+    this.sendMovieState();
+  }
+
+  @action
+  private onPlayerChange() {
+    this.playerTick += 1;
+    if (this.mode === 'hosting') this.sendMovieState();
   }
 
   /**
@@ -813,11 +1061,13 @@ export class TheaterStore {
    * nothing reports an error. Once it has played a couple of seconds,
    * look at what was actually decoded.
    */
-  private watchForSilence(el: HTMLVideoElement, name: string) {
+  private watchForSilence(p: Player, name: string) {
+    if (!(p instanceof VideoPlayer)) return;
+    const el = p.el;
     const check = () => {
       if (el.currentTime < 2) return;
       el.removeEventListener('timeupdate', check);
-      if (this.movieEl !== el) return;
+      if (this.player !== p) return;
       const v = el as HTMLVideoElement & {
         webkitAudioDecodedByteCount?: number;
       };
@@ -841,25 +1091,77 @@ export class TheaterStore {
   stopMovie(tell = true) {
     if (this.stateTimer) clearInterval(this.stateTimer);
     this.stateTimer = null;
-    const el = this.movieEl;
-    if (el) {
-      el.pause();
-      el.removeAttribute('src');
-      el.load();
-      el.remove();
-    }
+    this.player?.destroy();
+    this.player = null;
     this.capture?.getTracks().forEach((t) => t.stop());
     this.capture = null;
     if (this.movieUrl) URL.revokeObjectURL(this.movieUrl);
     this.movieUrl = null;
-    this.movieEl = null;
     this.movieTitle = '';
+    this.source = null;
+    this.copyFile = null;
     this.viewers.forEach((v) => {
       v.video?.replaceTrack(null).catch(() => {});
       v.film?.replaceTrack(null).catch(() => {});
+      v.fileDc?.close();
+      v.fileDc = null;
+      v.copyId = null;
+      v.got = null;
     });
-    if (tell) this.broadcast({ t: 'movie', movie: null });
+    if (tell) {
+      this.broadcast({ t: 'movie', movie: null });
+      this.publishRoster();
+    }
   }
+
+  // ------------------ copies (host) ------------------ //
+
+  /**
+   * Send the film to one viewer on its own data channel: a header, then
+   * the file in pieces, paced by what the channel has buffered.
+   */
+  private async sendCopy(v: Viewer) {
+    const src = this.source;
+    const file = this.copyFile;
+    if (src?.kind !== 'copy' || !file || !v.open || v.copyId === src.id) return;
+    v.copyId = src.id;
+    v.got = 0;
+    v.fileDc?.close();
+    const dc = v.pc.createDataChannel(`file:${src.id}`, { ordered: true });
+    v.fileDc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = BUFFER_LOW;
+    const live = () =>
+      dc.readyState === 'open' &&
+      v.fileDc === dc &&
+      this.source?.kind === 'copy' &&
+      this.source.id === src.id;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        dc.onopen = () => resolve();
+        dc.onclose = () => reject(new Error('closed'));
+      });
+      dc.send(JSON.stringify({ id: src.id, name: src.name, size: src.size }));
+      for (let off = 0; off < file.size; ) {
+        if (dc.bufferedAmount > BUFFER_HIGH)
+          await new Promise<void>((resolve) => {
+            dc.onbufferedamountlow = () => resolve();
+            dc.onclose = () => resolve();
+          });
+        if (!live()) return;
+        // eslint-disable-next-line no-await-in-loop
+        const buf = await file.slice(off, off + READ_SIZE).arrayBuffer();
+        if (!live()) return;
+        for (let i = 0; i < buf.byteLength; i += PIECE)
+          dc.send(buf.slice(i, i + PIECE));
+        off += buf.byteLength;
+      }
+    } catch (e) {
+      // they left, or the film changed
+    }
+  }
+
+  // ------------------ the film (everyone) ------------------ //
 
   private fillFilm(v: Viewer) {
     const cap = this.capture;
@@ -886,13 +1188,14 @@ export class TheaterStore {
   }
 
   private movieState(): MovieState | null {
-    const el = this.movieEl;
-    if (!el) return null;
+    const p = this.player;
+    if (!p || !this.source) return null;
     return {
       title: this.movieTitle,
-      playing: !el.paused && !el.ended,
-      position: el.currentTime,
-      duration: Number.isFinite(el.duration) ? el.duration : 0,
+      playing: p.playing,
+      position: p.time,
+      duration: p.duration,
+      source: this.source,
     };
   }
 
@@ -901,22 +1204,149 @@ export class TheaterStore {
   }
 
   private applyControl(c: MovieControl) {
-    const el = this.movieEl;
-    if (!el) return;
-    if (c.action === 'play') el.play().catch(() => {});
-    else if (c.action === 'pause') el.pause();
-    else if (c.action === 'seek' && typeof c.position === 'number') {
-      const d = Number.isFinite(el.duration) ? el.duration : c.position;
-      el.currentTime = Math.max(0, Math.min(c.position, d));
-    }
+    const p = this.player;
+    if (!p) return;
+    if (c.action === 'play') p.play();
+    else if (c.action === 'pause') p.pause();
+    else if (c.action === 'seek' && typeof c.position === 'number')
+      p.seek(c.position);
+  }
+
+  /** Whether we may play, pause and seek right now. */
+  get canControl() {
+    return this.mode === 'hosting' || !this.hostOnly;
   }
 
   /** Play, pause or seek: ours directly, theirs by asking the host. */
   controlMovie(c: MovieControl) {
     if (this.mode === 'hosting') return this.applyControl(c);
+    if (this.hostOnly) return;
     const dc = this.joined?.dc;
     if (dc?.readyState === 'open')
       dc.send(JSON.stringify({ t: 'control', ...c }));
+  }
+
+  // ------------------ settings (host) ------------------ //
+
+  @action
+  setAccess(a: Access) {
+    this.access = a;
+    this.save();
+    this.announce();
+  }
+
+  @action
+  setDelivery(d: Delivery) {
+    this.delivery = d;
+    this.save();
+  }
+
+  @action
+  setHostOnly(on: boolean) {
+    this.hostOnly = on;
+    if (this.mode === 'hosting')
+      this.broadcast({ t: 'settings', hostOnly: on });
+  }
+
+  /** Our mutual pals, from %pals via Realm's friends list; cached a minute. */
+  private async loadPals(fresh = false): Promise<Set<string>> {
+    if (!fresh && this.pals && Date.now() - this.pals.at < PALS_TTL_MS)
+      return this.pals.set;
+    let set = this.pals?.set ?? new Set<string>();
+    try {
+      const rows: any[] = (await FriendsIPC.getFriends()) ?? [];
+      set = new Set(
+        rows
+          .filter((r) => r?.status === 'fren')
+          .map((r) => normalizeShip(String(r.patp)))
+          .filter((x): x is string => !!x && x !== this.ourId)
+      );
+    } catch (e) {
+      // keep what we had
+    }
+    this.pals = { at: Date.now(), set };
+    return set;
+  }
+
+  /**
+   * Tell our pals (or stop telling them) that our Theater is open, by
+   * opening or closing its %trunk line. Sent only when something they'd
+   * see changed: the title, the pals, or whether it's listed at all.
+   */
+  private async announce(fresh = false) {
+    const listed = this.mode === 'hosting' && this.access !== 'invite';
+    if (!listed) {
+      if (this.announced === null) return;
+      this.announced = null;
+      TrunkIPC.closeRoom(THEATER_LINE).catch(() => {});
+      return;
+    }
+    const pals = [...(await this.loadPals(fresh))].sort();
+    if (this.mode !== 'hosting' || this.access === 'invite') return;
+    const key = JSON.stringify([this.title, pals]);
+    if (key === this.announced) return;
+    this.announced = key;
+    TrunkIPC.openRoom(THEATER_LINE, this.title, pals, []).catch(() => {
+      this.announced = null;
+    });
+  }
+
+  // ------------------ pals' Theaters ------------------ //
+
+  /** What our ship knows at connect: pals' open Theaters, and our own. */
+  @action
+  onLines(lines: TrunkLine[], hosted: TrunkHostedRoom[]) {
+    this.palTheaters = (lines ?? [])
+      .filter((l) => l.name === THEATER_LINE)
+      .map((l) => ({
+        host: normalizeShip(String(l.host)) ?? '',
+        title: l.title ?? '',
+      }))
+      .filter((t) => t.host && t.host !== this.ourId);
+    // a line left open by a Theater that didn't close (a crash, a quit)
+    if (
+      this.mode !== 'hosting' &&
+      (hosted ?? []).some((h) => h.name === THEATER_LINE)
+    ) {
+      TrunkIPC.closeRoom(THEATER_LINE).catch(() => {});
+    }
+  }
+
+  @action
+  onLineOpen(from: string, title: string) {
+    const host = normalizeShip(String(from));
+    if (!host || host === this.ourId) return;
+    const known = this.palTheaters.some((t) => t.host === host);
+    this.palTheaters = [
+      { host, title: title ?? '' },
+      ...this.palTheaters.filter((t) => t.host !== host),
+    ];
+    if (known || this.windowOpen || this.mode !== 'idle') return;
+    notify(`${host} opened a Theater`, title || 'Watch together');
+  }
+
+  @action
+  onLineShut(from: string) {
+    const host = normalizeShip(String(from));
+    this.palTheaters = this.palTheaters.filter((t) => t.host !== host);
+  }
+
+  /** Read the list again from our own ship: a local scry, no traffic. */
+  async refreshLines() {
+    try {
+      const lines = (await TrunkIPC.getLines()) as TrunkLine[];
+      runInAction(() => {
+        this.palTheaters = (lines ?? [])
+          .filter((l) => l.name === THEATER_LINE)
+          .map((l) => ({
+            host: normalizeShip(String(l.host)) ?? '',
+            title: l.title ?? '',
+          }))
+          .filter((t) => t.host && t.host !== this.ourId);
+      });
+    } catch (e) {
+      // keep what we had
+    }
   }
 
   sendChat(text: string) {
@@ -1048,6 +1478,11 @@ export class TheaterStore {
     const heard =
       this.hearing === true ? Promise.resolve(true) : this.checkLine();
     this.viewerChannel(dc);
+    // the host opens one more channel per copy it sends us
+    pc.ondatachannel = (e) => {
+      if (this.joined?.pc === pc && e.channel.label.startsWith('file:'))
+        this.receiveCopy(e.channel);
+    };
     pc.onconnectionstatechange = () => {
       if (this.joined?.pc !== pc) return;
       if (pc.connectionState === 'failed') {
@@ -1158,11 +1593,14 @@ export class TheaterStore {
         if (msg.t === 'welcome') {
           this.title = String(msg.title ?? '').slice(0, 80);
           this.chat = Array.isArray(msg.chat) ? msg.chat.slice(-50) : [];
-          this.movie = msg.movie ? { ...msg.movie, at: Date.now() } : null;
+          this.hostOnly = !!msg.hostOnly;
+          this.onMovie(msg.movie);
         } else if (msg.t === 'roster') {
           this.roster = Array.isArray(msg.roster) ? msg.roster : [];
         } else if (msg.t === 'movie') {
-          this.movie = msg.movie ? { ...msg.movie, at: Date.now() } : null;
+          this.onMovie(msg.movie);
+        } else if (msg.t === 'settings') {
+          this.hostOnly = !!msg.hostOnly;
         } else if (msg.t === 'chat' && msg.from) {
           this.chat.push({
             from: msg.from,
@@ -1200,6 +1638,8 @@ export class TheaterStore {
       j.pc.close();
     }
     this.stopMic();
+    this.dropLocal();
+    this.hostOnly = false;
     this.mode = 'idle';
     this.status = null;
     this.filmStream = null;
@@ -1208,6 +1648,250 @@ export class TheaterStore {
     this.title = '';
     this.host = '';
     this.error = why;
+  }
+
+  // ------------------ following the host (viewer) ------------------ //
+
+  /** The host's film changed or moved: load what it needs, then follow. */
+  @action
+  private onMovie(m: MovieState | null) {
+    this.movie = m ? { ...m, at: Date.now() } : null;
+    const src = m?.source ?? (m ? { kind: 'stream' as const } : null);
+    const same = JSON.stringify(src) === JSON.stringify(this.source) && !!src;
+    if (!same) {
+      this.dropLocal();
+      this.source = src;
+      if (src && (src.kind === 'link' || src.kind === 'youtube'))
+        this.loadLocal(this.playerFor(src), m?.title ?? '');
+      // a copy plays once it has arrived (receiveCopy)
+    }
+    this.follow();
+  }
+
+  private async loadLocal(p: Player, title: string) {
+    runInAction(() => {
+      this.player = p;
+      this.movieTitle = title;
+    });
+    try {
+      await withTimeout(p.ready, READY_MS);
+    } catch (e) {
+      if (this.player !== p) return;
+      runInAction(
+        () =>
+          (this.error =
+            this.source?.kind === 'youtube'
+              ? "YouTube won't play this video here."
+              : `Realm can't play the host's link here.`)
+      );
+      return;
+    }
+    if (this.player !== p) return;
+    this.followTimer = setInterval(() => this.follow(), FOLLOW_EVERY_MS);
+    this.follow();
+  }
+
+  /** Match the host: where it is now, and whether it plays. */
+  private follow() {
+    const p = this.player;
+    const m = this.movie;
+    if (!p || !m || this.mode !== 'watching') return;
+    const d = p.duration || m.duration;
+    let target = m.position + (m.playing ? (Date.now() - m.at) / 1000 : 0);
+    if (d) target = Math.min(target, d);
+    // a link buffers as it goes; a copy is all here
+    const slack = this.source?.kind === 'copy' ? 0.75 : 1.5;
+    if (Math.abs(p.time - target) > (m.playing ? slack : 0.15)) p.seek(target);
+    if (m.playing && !p.playing) p.play();
+    else if (!m.playing && p.playing) p.pause();
+  }
+
+  /** Our player, our copy and the timer that follows: all gone. */
+  @action
+  private dropLocal() {
+    if (this.followTimer) clearInterval(this.followTimer);
+    this.followTimer = null;
+    if (this.mode !== 'hosting') {
+      this.player?.destroy();
+      this.player = null;
+    }
+    if (this.localCopy) TheaterIPC.dropCopy(this.localCopy).catch(() => {});
+    this.localCopy = null;
+    this.copy = null;
+    if (this.mode !== 'hosting') this.source = null;
+  }
+
+  /** Wait (a little) for the host to say which film is showing. */
+  private async showingCopy(id: string) {
+    for (let i = 0; i < 50; i += 1) {
+      const src = this.source;
+      if (src?.kind === 'copy' && src.id === id) return src;
+      if (this.mode !== 'watching' && this.mode !== 'joining') return null;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }
+
+  /**
+   * Receive a copy of the film and keep it on disk; then play it. The
+   * channel can open before the host's word on what's showing has been
+   * read, so the header waits for that; pieces queue behind it.
+   */
+  private receiveCopy(dc: RTCDataChannel) {
+    dc.binaryType = 'arraybuffer';
+    // our copy has a name of its own: the host's id isn't ours to trust
+    const local = nonce();
+    let hostId = '';
+    let size = 0;
+    let headed = false;
+    let failed = false;
+    let got = 0;
+    let written = 0;
+    let batch: Uint8Array[] = [];
+    let batched = 0;
+    let lastReport = 0;
+    let finishing = false;
+    let queue: Promise<boolean> = Promise.resolve(false);
+    const mine = () => this.localCopy === local;
+    const report = (frac: number) => {
+      const j = this.joined;
+      if (j?.dc.readyState === 'open' && hostId)
+        j.dc.send(JSON.stringify({ t: 'progress', id: hostId, got: frac }));
+    };
+    const fail = (why: string) => {
+      if (failed) return;
+      failed = true;
+      report(-1);
+      dc.close();
+      TheaterIPC.dropCopy(local).catch(() => {});
+      runInAction(() => {
+        if (this.copy && mine()) this.copy = { ...this.copy, failed: why };
+      });
+    };
+    const flush = () => {
+      if (!batched) return;
+      const data = new Uint8Array(batched);
+      let at = 0;
+      batch.forEach((b) => {
+        data.set(b, at);
+        at += b.byteLength;
+      });
+      const offset = written;
+      written += batched;
+      batch = [];
+      batched = 0;
+      queue = queue.then((ok) =>
+        ok ? TheaterIPC.writeCopy(local, offset, data) : false
+      );
+    };
+    const finish = async () => {
+      if (finishing) return;
+      finishing = true;
+      const ok = await queue;
+      if (!mine() || failed) return;
+      if (!ok) {
+        fail("Realm couldn't save the film.");
+        return;
+      }
+      const url = await TheaterIPC.finishCopy(local);
+      if (!mine()) return;
+      if (!url) {
+        fail("The film didn't arrive whole.");
+        return;
+      }
+      report(1);
+      dc.close();
+      runInAction(() => (this.copy = { got: size, size }));
+      this.loadLocal(
+        new VideoPlayer(url, () => this.onPlayerChange()),
+        this.movie?.title ?? ''
+      );
+    };
+    const onHeader = (raw: string) => {
+      let h: any;
+      try {
+        h = JSON.parse(raw);
+      } catch (err) {
+        dc.close();
+        return;
+      }
+      headed = true;
+      hostId = String(h?.id ?? '');
+      queue = this.showingCopy(hostId).then(async (src) => {
+        if (!src) {
+          dc.close();
+          return false;
+        }
+        size = src.size;
+        if (this.localCopy && this.localCopy !== local)
+          TheaterIPC.dropCopy(this.localCopy).catch(() => {});
+        runInAction(() => {
+          this.localCopy = local;
+          this.copy = { got, size };
+        });
+        const r = await TheaterIPC.openCopy(local, src.name, src.size).catch(
+          () => null
+        );
+        if (r?.ok) {
+          // all of it came before we knew its size: finish it now
+          if (got >= size)
+            setTimeout(() => {
+              if (got > size) fail("The film didn't arrive whole.");
+              else {
+                flush();
+                finish();
+              }
+            });
+          return true;
+        }
+        fail(
+          r?.why === 'no space'
+            ? "There isn't enough free disk space for the film."
+            : "Realm couldn't save the film."
+        );
+        return false;
+      });
+    };
+    dc.onmessage = (e) => {
+      if (failed) return;
+      if (typeof e.data === 'string') {
+        if (!headed) onHeader(e.data);
+        return;
+      }
+      if (!headed) return;
+      const piece = new Uint8Array(e.data as ArrayBuffer);
+      batch.push(piece);
+      batched += piece.byteLength;
+      got += piece.byteLength;
+      // the size is known once the header checks out; until then, gather
+      const total =
+        size || (this.source?.kind === 'copy' ? this.source.size : 0);
+      if (total && got > total) {
+        fail("The film didn't arrive whole.");
+        return;
+      }
+      if (batched >= WRITE_BATCH || (total && got === total)) flush();
+      if (total && got === total) {
+        finish();
+        return;
+      }
+      const now = Date.now();
+      if (total && now - lastReport > PROGRESS_EVERY_MS) {
+        lastReport = now;
+        runInAction(() => {
+          if (this.copy && mine()) this.copy = { ...this.copy, got };
+        });
+        report(got / total);
+      }
+    };
+    dc.onclose = () => {
+      if (!failed && mine() && size && got < size)
+        runInAction(() => {
+          if (this.copy && this.mode === 'watching')
+            this.copy = { ...this.copy, failed: 'The film stopped arriving.' };
+        });
+    };
   }
 
   // ------------------ invitations ------------------ //

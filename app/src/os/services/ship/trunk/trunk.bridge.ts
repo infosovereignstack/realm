@@ -22,6 +22,7 @@ import log from 'electron-log';
 import { APIConnection } from '../../api';
 
 export const TRUNK_SCHEME = 'realm-trunk';
+const YOUTUBE_REFERER = 'https://org.infosovereignstack.realm/';
 
 // Must run before the app is ready, so this happens at import time.
 protocol.registerSchemesAsPrivileged([
@@ -63,11 +64,26 @@ export const installTrunkBridge = () => {
     }
   });
 
+  // The one header hook this session may have (a second replaces the
+  // first), so it also serves Theater: YouTube refuses an embed with no
+  // Referer (error 153), and Realm's file:// page sends none. YouTube asks
+  // apps without a web origin to identify as https://<app id>.
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ['ws://*/*', 'wss://*/*'] },
+    {
+      urls: [
+        'ws://*/*',
+        'wss://*/*',
+        'https://www.youtube.com/embed/*',
+        'https://www.youtube-nocookie.com/embed/*',
+      ],
+    },
     (details, callback) => {
       try {
-        if (sfuHosts.has(new URL(details.url).host)) {
+        const { protocol: scheme } = new URL(details.url);
+        if (scheme === 'https:') {
+          const h = details.requestHeaders;
+          if (!h.Referer && !h.referer) h.Referer = YOUTUBE_REFERER;
+        } else if (sfuHosts.has(new URL(details.url).host)) {
           delete details.requestHeaders.Origin;
           delete details.requestHeaders.origin;
         }

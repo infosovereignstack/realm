@@ -35,7 +35,11 @@ import type {
   TrunkStatus,
   TrunkUpdate,
 } from 'os/services/ship/trunk/trunk.types';
-import { isTheaterSig, theaterStore } from 'renderer/apps/Theater/theaterStore';
+import {
+  isTheaterSig,
+  THEATER_LINE,
+  theaterStore,
+} from 'renderer/apps/Theater/theaterStore';
 import { SoundActions } from 'renderer/lib/sound';
 import { RealmIPC, TrunkIPC } from 'renderer/stores/ipc';
 import { shipStore } from 'renderer/stores/ship.store';
@@ -457,12 +461,16 @@ export class RoomsStore extends EventsEmitter {
     const status: TrunkStatus = await TrunkIPC.ensureSubscribed();
     this.applyStatus(status);
     if (status.state !== 'ready') return;
-    const [ice, lines, hosted, sfu] = await Promise.all([
+    const [ice, allLines, allHosted, sfu] = await Promise.all([
       TrunkIPC.getIceServers() as Promise<TrunkIceServer[]>,
       TrunkIPC.getLines() as Promise<TrunkLine[]>,
       TrunkIPC.getHostedLines() as Promise<TrunkHostedRoom[]>,
       TrunkIPC.getSfu() as Promise<TrunkSfu | null>,
     ]);
+    // A Theater's line is how pals hear it's open, not a party line
+    theaterStore.onLines(allLines, allHosted);
+    const lines = allLines.filter((l) => l.name !== THEATER_LINE);
+    const hosted = allHosted.filter((l) => l.name !== THEATER_LINE);
     runInAction(() => {
       this.rtcConfig = { iceServers: this.toRtcIce(ice) };
       this.ourSfu = sfu;
@@ -526,6 +534,10 @@ export class RoomsStore extends EventsEmitter {
       this.onSignal(event.recv.from, event.recv.sig);
     } else if ('open' in event) {
       const { from, name, title } = event.open;
+      if (name === THEATER_LINE) {
+        theaterStore.onLineOpen(from, title);
+        return;
+      }
       this.upsertLine(from, name, title, '', !!event.open['sfu-base']);
     } else if ('ticket' in event) {
       this.onTicket(event.ticket);
@@ -545,6 +557,10 @@ export class RoomsStore extends EventsEmitter {
         this.ourPeer.mute();
       }
     } else if ('shut' in event) {
+      if (event.shut.name === THEATER_LINE) {
+        theaterStore.onLineShut(event.shut.from);
+        return;
+      }
       const rid = lineRid(event.shut.from, event.shut.name);
       if (this.tracking.has(rid)) this.endLocally(rid);
       this._removeRoom(rid);

@@ -63,6 +63,8 @@ const ADMIN_MUTE_KIND = 'talon-adminmute';
 const FALLBACK_ICE: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
 const rooms = new Map<string, Room>();
+// a desktop Theater's line: how pals hear it's open, not a party line
+const THEATER_LINE = 'realm-theater';
 let state: RoomsState = {
   ready: false,
   canParty: false,
@@ -201,8 +203,9 @@ export async function initRooms(groups: string[]): Promise<boolean> {
       s.user || s.cred ? { urls: s.url, username: s.user, credential: s.cred } : { urls: s.url }
     );
   const our = getOur();
-  for (const l of lines ?? []) upsert(sig(l.host), l.name, l.title ?? '', !!l['sfu-base']);
+  for (const l of lines ?? []) if (l.name !== THEATER_LINE) upsert(sig(l.host), l.name, l.title ?? '', !!l['sfu-base']);
   for (const l of hosted ?? []) {
+    if (l.name === THEATER_LINE) continue;
     const g = l.group ? `${sig(l.group.ship)}/${l.group.name}` : null;
     const r = upsert(sig(l.host ?? our), l.name, l.title ?? '', !!l['sfu-base'] || !!sfu?.configured, g);
     if (r && Array.isArray(l.muted)) r.muted = l.muted.map(sig);
@@ -243,12 +246,14 @@ function onFact(ev: any) {
   if (ev.recv?.sig) return onSignal(sig(String(ev.recv.from)), ev.recv.sig);
   if (ev.open) {
     const o = ev.open;
+    if (o.name === THEATER_LINE) return;
     upsert(sig(o.from), o.name, o.title ?? '', !!o['sfu-base']);
     emit();
   } else if (ev['on-line']) {
     const { from, name, who } = ev['on-line'];
     onPresence(lineRid(sig(from), name), (who ?? []).map(sig));
   } else if (ev.shut) {
+    if (ev.shut.name === THEATER_LINE) return;
     const rid = lineRid(sig(ev.shut.from), ev.shut.name);
     if (state.current === rid) end('The host closed the room.');
     rooms.delete(rid);
