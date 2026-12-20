@@ -22,6 +22,7 @@
   --bubble: #ffffff;
   --bubble-mine: #4e9efd;
   --on-text: #ffffff; /* on a --text background */
+  --on-accent: #ffffff; /* on an --accent or --bubble-mine background */
   --solid: #f6f6f8; /* under screens drawn over others */
   --top: max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 0px);
   --bottom: max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 0px);
@@ -462,7 +463,7 @@ textarea {
 }
 .msg.mine .bubble {
   background: var(--bubble-mine);
-  color: #fff;
+  color: var(--on-accent);
 }
 .bubble.failed {
   box-shadow: 0 0 0 2px #e5484d;
@@ -541,8 +542,8 @@ textarea {
   white-space: nowrap;
 }
 .msg.mine .mention {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.24);
+  color: var(--on-accent);
+  background: rgba(128, 128, 128, 0.3);
 }
 .msg-image {
   display: block;
@@ -611,7 +612,7 @@ textarea {
   height: 42px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -655,7 +656,7 @@ textarea {
   padding: 0 18px;
   border-radius: 10px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 500;
 }
 .btn.ghost {
@@ -2131,4 +2132,94 @@ a.holdable {
 .theater-note span {
   font-size: 14px;
   color: var(--text-2);
+}
+
+/* ---------------- e-ink and black & white (theme.ts) ----------------
+   .bw: black, white and grays only, pictures too.
+   .eink: for e-paper: nothing moves or fades, nothing is see-through,
+   no photo behind the windows, and every panel has a hard outline. */
+:root.bw {
+  --accent: #000000;
+  --bubble-mine: #000000;
+  --text: #000000;
+  --text-2: #4d4d4d;
+}
+:root.bw.dark {
+  --accent: #ffffff;
+  --bubble-mine: #ffffff;
+  --on-accent: #000000;
+  --text: #ffffff;
+  --text-2: #b3b3b3;
+}
+/* whatever still has a colour of its own (badges, avatars, pictures, video) */
+:root.bw {
+  filter: grayscale(1);
+}
+
+:root.eink {
+  --text: #000000;
+  --text-2: #333333;
+  --window: #ffffff;
+  --card: #ffffff;
+  --solid: #ffffff;
+  --input: #e6e6e6;
+  --line: #000000;
+  --bubble: #ffffff;
+}
+:root.eink:not(.bw) {
+  /* deep enough to show on colour e-paper */
+  --accent: #0047b3;
+  --bubble-mine: #0047b3;
+}
+:root.eink.dark {
+  --text: #ffffff;
+  --text-2: #cccccc;
+  --window: #000000;
+  --card: #000000;
+  --solid: #000000;
+  --input: #333333;
+  --line: #ffffff;
+  --bubble: #000000;
+  --on-text: #000000;
+}
+:root.eink.dark:not(.bw) {
+  --accent: #8cbcff;
+  --bubble-mine: #8cbcff;
+  --on-accent: #000000;
+}
+:root.eink *,
+:root.eink *::before,
+:root.eink *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  text-shadow: none !important;
+  box-shadow: none !important;
+}
+:root.eink body,
+:root.eink .call {
+  background: var(--solid);
+}
+:root.eink .call {
+  color: var(--text);
+}
+:root.eink .card,
+:root.eink .cell,
+:root.eink .window,
+:root.eink .sheet,
+:root.eink .pop,
+:root.eink .note-card,
+:root.eink .mentions,
+:root.eink .jump,
+:root.eink .theater-note,
+:root.eink .th-banner,
+:root.eink .bubble,
+:root.eink .g-card,
+:root.eink .react {
+  box-shadow: inset 0 0 0 1.5px var(--line) !important;
+}
+:root.eink .msg.mine .bubble {
+  box-shadow: none !important;
 }

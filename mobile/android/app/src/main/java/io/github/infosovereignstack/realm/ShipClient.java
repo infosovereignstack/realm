@@ -476,34 +476,59 @@ public class ShipClient {
         return running && reader != null && reader.isAlive();
     }
 
+    /**
+     * Reads the channel's events. When the stream breaks (a proxy in front of
+     * the ship, a flaky network), it comes back to the same channel with
+     * Last-Event-ID: eyre keeps the subscriptions and sends again whatever we
+     * missed, so no signal or message falls into the gap. Only after several
+     * failed tries does it give up and let the service make a new channel.
+     */
     private void readStream(String chan) {
-        HttpURLConnection c = null;
+        int failures = 0;
         try {
-            c = open("GET", "/~/channel/" + chan);
-            c.setRequestProperty("Accept", "text/event-stream");
-            // eyre sends a heartbeat every 20 s: silence means the link is dead
-            c.setReadTimeout(90000);
-            int st = c.getResponseCode();
-            if (st != 200) throw new IOException("channel GET " + st);
-            setStatus("connected");
-            BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder data = new StringBuilder();
-            int eventId = 0;
-            String line;
-            while (running && chan.equals(channelId) && (line = in.readLine()) != null) {
-                if (line.startsWith("id:")) {
-                    eventId = Integer.parseInt(line.substring(3).trim());
-                } else if (line.startsWith("data:")) {
-                    data.append(line.substring(5).trim());
-                } else if (line.isEmpty() && data.length() > 0) {
-                    handleEvent(eventId, data.toString());
-                    data.setLength(0);
+            while (running && chan.equals(channelId)) {
+                boolean heard = false;
+                HttpURLConnection c = null;
+                try {
+                    c = open("GET", "/~/channel/" + chan);
+                    c.setRequestProperty("Accept", "text/event-stream");
+                    if (lastEventId > 0) c.setRequestProperty("Last-Event-ID", Integer.toString(lastEventId));
+                    // eyre sends a heartbeat every 20 s: silence means the link is dead
+                    c.setReadTimeout(90000);
+                    int st = c.getResponseCode();
+                    if (st != 200) throw new IOException("channel GET " + st);
+                    setStatus("connected");
+                    BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder data = new StringBuilder();
+                    int eventId = 0;
+                    String line;
+                    while (running && chan.equals(channelId) && (line = in.readLine()) != null) {
+                        heard = true;
+                        if (line.startsWith("id:")) {
+                            eventId = Integer.parseInt(line.substring(3).trim());
+                        } else if (line.startsWith("data:")) {
+                            data.append(line.substring(5).trim());
+                        } else if (line.isEmpty() && data.length() > 0) {
+                            handleEvent(eventId, data.toString());
+                            data.setLength(0);
+                        }
+                    }
+                    if (running && chan.equals(channelId)) Log.w(TAG, "channel stream closed, resuming");
+                } catch (Exception e) {
+                    if (running) Log.w(TAG, "channel stream ended, resuming", e);
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                if (!running || !chan.equals(channelId)) break;
+                failures = heard ? 1 : failures + 1;
+                if (failures > 4) break;
+                try {
+                    Thread.sleep(1000L * failures);
+                } catch (InterruptedException ie) {
+                    break;
                 }
             }
-        } catch (Exception e) {
-            if (running) Log.w(TAG, "channel stream ended", e);
         } finally {
-            if (c != null) c.disconnect();
             synchronized (this) {
                 if (chan.equals(channelId)) {
                     running = false;
@@ -514,6 +539,8 @@ public class ShipClient {
     }
 
     private void handleEvent(int eventId, String raw) {
+        // a resumed stream starts after Last-Event-ID; anything older is a repeat
+        if (eventId > 0 && eventId <= lastEventId) return;
         lastEventId = Math.max(lastEventId, eventId);
         if (lastEventId - lastAcked >= 20) {
             final int ack = lastEventId;

@@ -7,7 +7,7 @@ import {
   type UpdateInfo,
   Ship,
 } from './ship';
-import { type Theme, getTheme, setTheme } from './theme';
+import { type Theme, getDisplay, getTheme, setDisplay, setTheme } from './theme';
 import { type LinkPrefs, linkPrefs, setLinkPrefs } from './prefs';
 import { type Contact, getOur } from './data';
 import { Avatar, Icon } from './components';
@@ -128,6 +128,8 @@ export function Settings({
           </p>
         </div>
 
+        <Screen />
+
         <Links />
 
         <Updates />
@@ -146,6 +148,43 @@ export function Settings({
           Submit a complaint
         </button>
       </div>
+    </div>
+  );
+}
+
+/** E-ink mode and black and white, each on its own or both. */
+function Screen() {
+  const [d, setD] = useState(getDisplay);
+  return (
+    <div className="card">
+      <div className="card-title">Screen</div>
+      <label className="step toggle">
+        <span className="step-label">
+          E-ink
+          <span className="step-sub">
+            For e-paper screens: nothing moves or fades, no see-through panels
+            or wallpaper, and stronger text and outlines.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={d.eink}
+          onChange={(e) => setD(setDisplay({ eink: e.target.checked }))}
+        />
+      </label>
+      <label className="step toggle">
+        <span className="step-label">
+          Black and white
+          <span className="step-sub">
+            Everything in black, white and gray, pictures and video too.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={d.bw}
+          onChange={(e) => setD(setDisplay({ bw: e.target.checked }))}
+        />
+      </label>
     </div>
   );
 }

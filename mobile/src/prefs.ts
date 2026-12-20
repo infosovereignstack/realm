@@ -5,7 +5,7 @@ import { Ship } from './ship';
  * localStorage, and kept in a file too (ShipPlugin's cacheWrite): Android
  * can stop Realm before localStorage reaches the disk.
  */
-const KEPT = ['realm-links', 'realm-theme'];
+const KEPT = ['realm-links', 'realm-theme', 'realm-eink', 'realm-bw'];
 const FILE = 'prefs';
 
 /** At start-up, before the page draws: the file's copy wins. */
