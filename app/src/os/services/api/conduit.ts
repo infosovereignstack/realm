@@ -18,6 +18,9 @@ import {
   Thread,
 } from './types';
 
+/** How long a broken event stream may take to resume before the channel is made again. */
+const RESUME_MS = 30_000;
+
 // For now, set it to 20
 setMaxListeners(20);
 
@@ -48,6 +51,7 @@ export class Conduit extends EventEmitter {
   idleWatches: Map<number, SubscribeParams & SubscribeCallbacks>;
   reactions: Map<ReactionPath, (data: any, mark: string) => void>;
   reconnectTimeout: any = 0;
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
   status: ConduitState = ConduitState.Disconnected;
   private abort = new AbortController();
   uid: string = this.generateUID();
@@ -176,12 +180,14 @@ export class Conduit extends EventEmitter {
 
       this.sse.onopen = (response) => {
         if (response.type === 'open') {
+          if (this.resumeTimer) {
+            // the same channel is back: eyre kept its subscriptions and
+            // sends again whatever we missed after Last-Event-ID
+            clearTimeout(this.resumeTimer);
+            this.resumeTimer = null;
+            log.info('conduit.ts:', 'event stream resumed');
+          }
           this.updateStatus(ConduitState.Connected);
-          setInterval(() => {
-            if (this.sse?.readyState === EventSource.CLOSED) {
-              log.warn('sse closed!');
-            }
-          }, 1000);
           resolve();
           return;
         } else {
@@ -287,16 +293,8 @@ export class Conduit extends EventEmitter {
         }
       };
       this.sse.onerror = async (error) => {
-        log.info(this.watches.keys());
-        if (!error) {
-          try {
-            await this.handleError({ status: 500, message: 'Unknown error' });
-          } catch (e) {
-            console.error(e);
-          }
-        }
         log.error('sse error', error);
-        if (error.status === 403) {
+        if (error?.status === 403) {
           // @ts-ignore
           error.originator = 'sse';
           try {
@@ -304,24 +302,36 @@ export class Conduit extends EventEmitter {
           } catch (e) {
             console.error(e);
           }
-        }
-        // @ts-ignore
-        if (error.status === '404') {
           return;
         }
+        // A broken stream (a proxy in front of the ship cutting it, a
+        // flaky network) is retried by EventSource on the same channel with
+        // Last-Event-ID, so nothing is lost and every watch stays. Only if
+        // it isn't back soon is the channel thrown away and made again.
+        if (this.sse && this.sse.readyState !== EventSource.CLOSED) {
+          if (!this.resumeTimer) {
+            this.resumeTimer = setTimeout(() => {
+              this.resumeTimer = null;
+              log.error('conduit.ts:', 'event stream did not come back');
+              this.updateStatus(ConduitState.Failed);
+              this.disconnectGracefully();
+            }, RESUME_MS);
+          }
+          return;
+        }
+        if (this.resumeTimer) {
+          clearTimeout(this.resumeTimer);
+          this.resumeTimer = null;
+        }
         // @ts-expect-error
-        if (error.status >= 500) {
-          log.error('error.status >= 500', error);
+        if (error?.status >= 500) {
           this.updateStatus(ConduitState.Failed);
           this.failGracefully();
+          return;
         }
-        if (!error.status) {
-          // this happens when the ship is offline
-          log.error('!error.status', error);
-
-          this.updateStatus(ConduitState.Failed);
-          this.disconnectGracefully();
-        }
+        // closed for good (the ship is offline, or the channel is gone)
+        this.updateStatus(ConduitState.Failed);
+        this.disconnectGracefully();
       };
       this.sse.addEventListener('close', () => {
         log.warn('Ship unexpectedly closed the connection');
@@ -699,6 +709,8 @@ export class Conduit extends EventEmitter {
   }
 
   cleanup() {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
     this.lastEventId = 0;
     this.lastHeardEventId = -1;
     this.lastAcknowledgedEventId = -1;
@@ -727,6 +739,8 @@ export class Conduit extends EventEmitter {
    * @returns boolean indicating if the close was successful
    */
   async closeChannel() {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
     await this.delete();
     // Reset to 0
     this.pokes = new Map();

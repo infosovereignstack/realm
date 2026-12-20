@@ -634,10 +634,8 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
       credentials.cookie
     );
 
-    log.info(
-      `Created ship database for ${serverId} with encryption key`,
-      encryptionKey
-    );
+    // never the key itself: main.log is the file people attach to complaints
+    log.info(`Created ship database for ${serverId}`);
     return;
   }
 }
