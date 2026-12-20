@@ -3,7 +3,7 @@
 # The macOS dmg is built and attached on a Mac when the release is made
 # (gh release create vX.Y.Z Realm-X.Y.Z-arm64.dmg). Publishing the release
 # starts this workflow, which builds the Windows installer and the Linux
-# AppImage from the release's tag and attaches them to the same release.
+# AppImages (x64, and arm64 for Omarchy on Apple Silicon) from the release's tag and attaches them to the same release.
 # Run it by hand (Actions > Release builds > Run workflow) to rebuild a tag.
 name: Release builds
 run-name: Windows and Linux builds for ${{ github.event.release.tag_name || inputs.tag }}
@@ -35,6 +35,12 @@ jobs:
           - os: ubuntu-latest
             target: --linux --x64
             files: app/release/build/*.AppImage app/release/build/latest-linux.yml
+          # Linux on ARM: Omarchy on Apple Silicon (Asahi) and other aarch64 laptops.
+          # Its own name, so it doesn't clash with the x64 AppImage; the updater
+          # on arm64 reads latest-linux-arm64.yml.
+          - os: ubuntu-24.04-arm
+            target: "--linux --arm64 '-c.linux.artifactName=${productName}-${version}-arm64.${ext}'"
+            files: app/release/build/*-arm64.AppImage app/release/build/latest-linux-arm64.yml
     runs-on: ${{ matrix.os }}
     defaults:
       run:

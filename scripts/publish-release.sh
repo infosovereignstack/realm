@@ -20,7 +20,8 @@ gh release download "$TAG" --repo "$PRIVATE" --dir "$WORK"
 # Every platform's installer and update file must be there.
 for f in "Realm-$VERSION-arm64.dmg" "Realm-$VERSION-arm64-mac.zip" latest-mac.yml \
          "Realm-Setup-$VERSION.exe" latest.yml \
-         "Realm-$VERSION.AppImage" latest-linux.yml; do
+         "Realm-$VERSION.AppImage" latest-linux.yml \
+         "Realm-$VERSION-arm64.AppImage" latest-linux-arm64.yml; do
   [ -f "$WORK/$f" ] || { echo "missing $f in the $TAG release" >&2; exit 1; }
 done
 
