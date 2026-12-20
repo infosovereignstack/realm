@@ -37,9 +37,11 @@ jobs:
             files: app/release/build/*.AppImage app/release/build/latest-linux.yml
           # Linux on ARM: Omarchy on Apple Silicon (Asahi) and other aarch64 laptops.
           # Its own name, so it doesn't clash with the x64 AppImage; the updater
-          # on arm64 reads latest-linux-arm64.yml.
+          # on arm64 reads latest-linux-arm64.yml. The static AppImage runtime
+          # (toolset 1.0.3) needs only fusermount3, which Omarchy has; the
+          # default one needs libfuse2, which it doesn't.
           - os: ubuntu-24.04-arm
-            target: "--linux --arm64 '-c.linux.artifactName=${productName}-${version}-arm64.${ext}'"
+            target: "--linux --arm64 -c.toolsets.appimage=1.0.3 '-c.linux.artifactName=${productName}-${version}-arm64.${ext}'"
             files: app/release/build/*-arm64.AppImage app/release/build/latest-linux-arm64.yml
     runs-on: ${{ matrix.os }}
     defaults:

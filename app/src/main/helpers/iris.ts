@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { getAssetPath } from '../util';
+import { isLinux } from './env';
 
 // Fixed by the "key" in Iris's manifest (scripts/build-iris.sh)
 const IRIS_ID = 'pcigmbigaaeelbcekfkphaalnmcmgjef';
@@ -80,6 +81,13 @@ const handlers: Record<string, (arg: any) => unknown> = {
     const id = w.id;
     approvals.set(id, w);
     w.once('ready-to-show', () => w.show());
+    // Wayland gives a hidden window no frames, so a page that animates in is
+    // never ready to show (see windows.ts).
+    if (isLinux) {
+      w.webContents.once('did-finish-load', () => {
+        if (!w.isDestroyed() && !w.isVisible()) w.show();
+      });
+    }
     w.on('closed', () => {
       approvals.delete(id);
       removedIds.push(id);

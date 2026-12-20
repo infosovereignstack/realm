@@ -6,7 +6,7 @@ import { BrowserHelper } from './helpers/browser';
 import { CursorSettingsHelper } from './helpers/cursorSettings';
 import { DeepLinkHelper } from './helpers/deepLink';
 import { DevHelper } from './helpers/dev';
-import { isMacWithCameraNotch } from './helpers/env';
+import { isLinux, isMacWithCameraNotch } from './helpers/env';
 import {
   ensureUsableWindow,
   FullScreenHelper,
@@ -24,6 +24,12 @@ import { TitlebarHelper } from './helpers/titlebar';
 import { WebViewHelper } from './helpers/webview';
 import { getAssetPath, getPreloadPath, resolveHtmlPath } from './util';
 
+const LINUX_START_WIDTH = 960;
+const LINUX_START_HEIGHT = 640;
+
+// Wayland sends a window that is not on screen no frames, so a page that
+// animates in never paints there and is never ready to show. On Linux the
+// windows are shown when their page has loaded as well.
 const getDefaultRealmWindowOptions = (
   frame: boolean
 ): Electron.BrowserWindowConstructorOptions => ({
@@ -31,8 +37,10 @@ const getDefaultRealmWindowOptions = (
   frame,
   // We start with a zero size window and enlarge it,
   // to trigger the mouse-in event when the window is shown.
-  width: 0,
-  height: 0,
+  // Not on Linux: Wayland never paints a zero size window, so it is never
+  // ready to show, and Electron crashes if it is shown anyway.
+  width: isLinux ? LINUX_START_WIDTH : 0,
+  height: isLinux ? LINUX_START_HEIGHT : 0,
   fullscreenable: true, // Explicitly needed for non-Arm64 Macs.
   icon: getAssetPath('icon.png'),
   title: 'Realm',
@@ -80,7 +88,10 @@ export const createRealmWindow = (
   );
 
   // Once: webviews fire ready-to-show again (see hasBeenExpanded).
-  newRealmWindow.once('ready-to-show', () => {
+  let shown = false;
+  const showRealmWindow = () => {
+    if (shown || newRealmWindow.isDestroyed()) return;
+    shown = true;
     if (process.env.START_MINIMIZED) {
       newRealmWindow.minimize();
     } else {
@@ -91,7 +102,7 @@ export const createRealmWindow = (
       (isFullscreen === undefined ||
         isFullscreen === true ||
         initialBounds === undefined) &&
-      !hasBeenExpanded(newRealmWindow)
+      (isLinux || !hasBeenExpanded(newRealmWindow))
     ) {
       fullScreenWindow(newRealmWindow, null);
     } else {
@@ -101,7 +112,11 @@ export const createRealmWindow = (
     }
     // Once it has grown: check it did, and keep it from shrinking to nothing.
     setTimeout(() => ensureUsableWindow(newRealmWindow), 1500);
-  });
+  };
+  newRealmWindow.once('ready-to-show', showRealmWindow);
+  if (isLinux) {
+    newRealmWindow.webContents.once('did-finish-load', showRealmWindow);
+  }
 
   // Open urls in the user's browser
   newRealmWindow.webContents.setWindowOpenHandler((edata) => {
@@ -171,7 +186,9 @@ export const createMouseOverlayWindow = (
 
   newMouseWindow.on('ready-to-show', () => {
     newMouseWindow.setBounds(parentWindow.getContentBounds());
-    newMouseWindow.show();
+    // Realm's own cursor is off on Linux, and a tiling compositor would
+    // give the empty overlay a place of its own on screen.
+    if (!isLinux) newMouseWindow.show();
   });
 
   newMouseWindow.on('close', () => {
@@ -268,14 +285,22 @@ export const createStandaloneChatWindow = () => {
     newStandaloneChatWindow.webContents.send('add-key-listeners');
   });
 
-  newStandaloneChatWindow.on('ready-to-show', () => {
-    if (!hasBeenExpanded(newStandaloneChatWindow)) {
+  // On Linux it starts at its usual size, so hasBeenExpanded can't tell.
+  let placed = false;
+  const showChatWindow = () => {
+    if (newStandaloneChatWindow.isDestroyed()) return;
+    if (isLinux ? !placed : !hasBeenExpanded(newStandaloneChatWindow)) {
+      placed = true;
       windowWindow(newStandaloneChatWindow, null);
       newStandaloneChatWindow.setBounds(getStandaloneChatBounds());
     }
 
     newStandaloneChatWindow.show();
-  });
+  };
+  newStandaloneChatWindow.on('ready-to-show', showChatWindow);
+  if (isLinux) {
+    newStandaloneChatWindow.webContents.once('did-finish-load', showChatWindow);
+  }
 
   // Remember where the chat window was put and how big it was.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
