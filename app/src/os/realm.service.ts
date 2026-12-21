@@ -134,8 +134,33 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
     return this.login(patp, '');
   }
 
+  // Logins run one at a time, and one that a newer login replaced stops at
+  // its next step. The login screen logs in to the last account as soon as
+  // it opens; picking another account then started a second login, and the
+  // two shared one ship service and connection, so neither account worked.
+  private loginQueue: Promise<unknown> = Promise.resolve();
+  private loginGeneration = 0;
+
   async login(patp: string, password: string): Promise<boolean> {
-    if (!this.services) {
+    const generation = ++this.loginGeneration;
+    const run = this.loginQueue.then(() =>
+      this._login(patp, password, generation)
+    );
+    this.loginQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async _login(
+    patp: string,
+    password: string,
+    generation: number
+  ): Promise<boolean> {
+    const superseded = () => {
+      if (generation === this.loginGeneration) return false;
+      log.info('realm.service.ts:', `login to ${patp} replaced by a newer one`);
+      return true;
+    };
+    if (!this.services || superseded()) {
       return false;
     }
 
@@ -163,6 +188,7 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
       track('login', { patp });
       log.info('realm.service.ts:', `${patp} authenticated`);
       const encryptionkey = await this.services.auth.deriveDbKey(password);
+      if (superseded()) return false;
       if (this.services.ship) this.services.ship.cleanup();
       this.services.ship = new ShipService(patp, password, encryptionkey);
       await this.services.ship.construct();
@@ -181,6 +207,7 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
         log.error('realm.service.ts:', 'Fetching cookie failed');
         return false;
       }
+      if (superseded()) return false;
 
       await setSessionCookie({ ...credentials, cookie });
       log.info('realm.service.ts, login: conduit connected');
@@ -192,8 +219,9 @@ export class RealmService extends AbstractService<RealmUpdateTypes> {
       });
       await this.services.ship?.init(this.services.auth);
       this.services.ship?.updateCookie(cookie);
+      if (superseded()) return false;
 
-      this._sendAuthenticated(patp, credentials.url, credentials.cookie ?? '');
+      this._sendAuthenticated(patp, credentials.url, cookie);
       const updatedPassport = await this.services.ship?.getOurPassport();
       if (updatedPassport) {
         this.services.auth.setPassport(patp, updatedPassport);

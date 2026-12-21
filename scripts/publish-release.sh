@@ -25,7 +25,13 @@ for f in "Realm-$VERSION-arm64.dmg" "Realm-$VERSION-arm64-mac.zip" latest-mac.ym
   [ -f "$WORK/$f" ] || { echo "missing $f in the $TAG release" >&2; exit 1; }
 done
 
+# The Linux install script, as it is at the tag. Every release carries it, so
+# releases/latest/download/install-realm.sh is always the current one.
+gh api "repos/$PRIVATE/contents/scripts/install-realm.sh?ref=$TAG" --jq .content \
+  | base64 -d > "$WORK/install-realm.sh"
+grep -q '^#!/usr/bin/env bash' "$WORK/install-realm.sh" || { echo "couldn't get install-realm.sh at $TAG" >&2; exit 1; }
+
 gh release view "$TAG" --repo "$PRIVATE" --json body --jq .body > "$WORK/notes.md"
-gh release create "$TAG" "$WORK"/*.{dmg,zip,exe,AppImage,yml,blockmap} \
+gh release create "$TAG" "$WORK"/*.{dmg,zip,exe,AppImage,yml,blockmap} "$WORK/install-realm.sh" \
   --repo "$PUBLIC" --title "Realm $VERSION" --notes-file "$WORK/notes.md"
 echo "Published $TAG to https://github.com/$PUBLIC/releases/tag/$TAG"

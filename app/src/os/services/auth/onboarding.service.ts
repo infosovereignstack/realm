@@ -620,13 +620,6 @@ export class OnboardingService extends AbstractService<OnboardingUpdateTypes> {
       cookie: string;
     }
   ) {
-    log.info(
-      'Creating ship database',
-      serverId,
-      encryptionKey,
-      password,
-      credentials
-    );
     const newShipDB = new ShipDB(serverId, password, encryptionKey);
     newShipDB.setCredentials(
       credentials.serverUrl,

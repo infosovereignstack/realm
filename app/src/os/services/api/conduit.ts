@@ -3,7 +3,7 @@ import { deSig, preSig } from '@urbit/aura';
 import EventEmitter, { setMaxListeners } from 'events';
 import EventSource from 'eventsource';
 
-import { getCookie, setSessionCookie } from '../../lib/shipHelpers';
+import { authCookie, getCookie, setSessionCookie } from '../../lib/shipHelpers';
 import {
   Action,
   ConduitState,
@@ -85,6 +85,19 @@ export class Conduit extends EventEmitter {
    *
    */
   async refreshCookie() {
+    // One login for every request that was refused at the same time: each
+    // used to log in on its own, a burst of /~/login calls at the ship.
+    if (!this.refreshing) {
+      this.refreshing = this._refreshCookie().finally(() => {
+        this.refreshing = null;
+      });
+    }
+    return this.refreshing;
+  }
+
+  private refreshing: Promise<void> | null = null;
+
+  private async _refreshCookie() {
     if (!this.code) throw new Error('fetchCookie failed, no code');
     this.cookie = await getCookie({
       serverUrl: this.url,
@@ -135,7 +148,8 @@ export class Conduit extends EventEmitter {
    */
   async init(url: string, code: string, cookie: string): Promise<void> {
     this.url = url;
-    this.cookie = cookie;
+    // a cookie kept by an older Realm can still carry Set-Cookie attributes
+    this.cookie = authCookie(cookie) ?? cookie;
     this.code = code;
     this.uid = this.generateUID();
     // before doing anything, determine if the cookie is stale .. this can happen if a cookie from a
@@ -805,10 +819,8 @@ export class Conduit extends EventEmitter {
         try {
           this.updateStatus(ConduitState.Refreshing);
           if (!this.code) throw new Error('fetchCookie failed, no code');
-          cookie = await getCookie({
-            serverUrl: this.url,
-            serverCode: this.code,
-          });
+          await this.refreshCookie();
+          cookie = this.cookie;
           if (cookie) {
             this.cookie = cookie;
             await setSessionCookie({

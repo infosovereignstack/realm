@@ -75,6 +75,18 @@ export async function findShipAt(
   return first;
 }
 
+/**
+ * Just the `urbauth-~ship=value` pair from a Set-Cookie header (or a cookie
+ * string kept from one). Eyre ignores a whole Cookie header it can't parse,
+ * and some hosts (Tlon's) add attributes such as Secure or HttpOnly, or a
+ * second cookie, so echoing their Set-Cookie back got every request refused.
+ */
+export function authCookie(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const match = raw.match(/urbauth-~?[a-z-]+=[^;,\s]+/);
+  return match ? match[0] : null;
+}
+
 export async function getCookie({
   serverUrl,
   serverCode,
@@ -124,11 +136,11 @@ export async function getCookie({
         `Your ship didn't accept the login (HTTP ${response.status}). Check the URL and access code.`
       );
     }
-    cookie = response.headers.get('set-cookie');
-    const ship = cookie?.split('; ')[0].split('=')[0].replace('urbauth-', '');
-    const path = cookie?.split('; ')[1].split('=')[1];
-    // const maxAge = cookie?.split('; ')[2].split('=')[1];
-    const value = cookie?.split('=')[1].split('; ')[0];
+    cookie = authCookie(response.headers.get('set-cookie'));
+    if (!cookie) throw new Error('Your ship sent no login cookie.');
+    const [name, value] = cookie.split('=');
+    const ship = name.replace('urbauth-', '');
+    const path = '/';
 
     // const expiresAt = parseInt(maxAge ?? '0') * 1000;
 
@@ -150,9 +162,8 @@ export async function getCookie({
 }
 
 export async function setSessionCookie(credentials: Credentials) {
-  const path = credentials.cookie?.split('; ')[1].split('=')[1];
-  // const maxAge = credentials.cookie?.split('; ')[2].split('=')[1];
-  const value = credentials.cookie?.split('=')[1].split('; ')[0];
+  const value = authCookie(credentials.cookie)?.split('=')[1];
+  const path = '/';
 
   try {
     // remove current cookie

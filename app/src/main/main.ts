@@ -7,6 +7,8 @@ import { checkForUpdates } from './AppUpdater';
 import { setRealmCursor } from './helpers/cursorSettings';
 import { isMac, isMacWithCameraNotch } from './helpers/env';
 import './helpers/iris'; // Iris loads when the wallet tray asks for it
+import { DeepLinkHelper } from './helpers/deepLink';
+import { GpuFallback } from './helpers/gpuFallback';
 import { isUsableBounds, windowWindow } from './helpers/fullscreen';
 import { MenuBuilder } from './menu';
 import { getAssetPath } from './util';
@@ -180,9 +182,15 @@ export const bootStandaloneChat = () => {
   });
 };
 
+// Linux: drivers that crash the GPU process make Realm fall back by itself.
+// On Linux a second Realm only passes its realm:// link to this one.
+const isFirstRealm =
+  GpuFallback.start() && DeepLinkHelper.claimSingleInstance();
+
 app
   .whenReady()
   .then(() => {
+    if (!isFirstRealm) return;
     installTrunkBridge();
     // Boot whatever the user last used.
     if (store.get('isStandaloneChat')) {
