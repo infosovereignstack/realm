@@ -19,4 +19,3 @@ export const TroveIPC = window.troveService;
 export const TrunkIPC = window.trunkService;
 export const PetIPC = window.petService;
 export const GrubberyIPC = window.grubberyService;
-export const TheaterIPC = window.theaterService;

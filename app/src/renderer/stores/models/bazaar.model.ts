@@ -10,6 +10,8 @@ import {
 
 import { cleanNounColor } from '@holium/design-system/util';
 
+import { GET_KINO_ID, KINO_DESK } from 'os/services/ship/kino/kino.tile';
+
 import { AppRecentsIPC, BazaarIPC } from '../ipc';
 import { LoaderModel } from './common.model';
 import { Glob } from './docket.model';
@@ -142,6 +144,22 @@ const AppModel = types.union(
   UrbitApp
 );
 
+/**
+ * Kino has two tiles, the ship's own app and the one that gets it. Only one
+ * shows: this is the other.
+ */
+const spareKinoTile = (status?: string) =>
+  [
+    'started',
+    'installed',
+    'suspended',
+    'suspending',
+    'reviving',
+    'resuming',
+  ].includes(status ?? '')
+    ? GET_KINO_ID
+    : KINO_DESK;
+
 const AppId = types.string;
 const AllyModel = types.model('AllyModel', {
   ship: types.identifier,
@@ -167,10 +185,13 @@ export const BazaarStore = types
     return {
       views: {
         get installed(): SnapshotOut<AppMobxType>[] {
+          const spare = spareKinoTile(
+            self.catalog.get(KINO_DESK)?.installStatus
+          );
           const apps = Array.from<AppMobxType>(self.catalog.values())
             .map((app) => getSnapshot(app))
             .filter((app: SnapshotOut<AppMobxType>) => {
-              if (app.gridIndex === null) {
+              if (app.gridIndex === null || app.id === spare) {
                 return false;
               } else if (app.type === 'urbit') {
                 const urb = app as AppMobxType;
@@ -246,11 +267,15 @@ export const BazaarStore = types
         },
         searchApps(term: string) {
           const str = term.toLowerCase();
+          const spare = spareKinoTile(
+            self.catalog.get(KINO_DESK)?.installStatus
+          );
           return Array.from(Object.values(getSnapshot(self.catalog))).filter(
             (app) => {
               return (
-                app.id.startsWith(term) ||
-                app.title.toLowerCase().startsWith(str)
+                app.id !== spare &&
+                (app.id.startsWith(term) ||
+                  app.title.toLowerCase().startsWith(str))
               );
             }
           );

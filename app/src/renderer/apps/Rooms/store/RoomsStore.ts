@@ -36,10 +36,14 @@ import type {
   TrunkUpdate,
 } from 'os/services/ship/trunk/trunk.types';
 import {
-  isTheaterSig,
-  THEATER_LINE,
-  theaterStore,
-} from 'renderer/apps/Theater/theaterStore';
+  checkOurKino,
+  isKinoSig,
+  KINO_LINE,
+  knowKinoLines,
+  onKinoLine,
+  onKinoLineShut,
+  onKinoSignal,
+} from 'renderer/apps/Kino/kino';
 import { SoundActions } from 'renderer/lib/sound';
 import { RealmIPC, TrunkIPC } from 'renderer/stores/ipc';
 import { shipStore } from 'renderer/stores/ship.store';
@@ -269,7 +273,6 @@ export class RoomsStore extends EventsEmitter {
     makeObservable(this);
     this.ourId = ourId;
     this.ourPeer = new LocalPeer(this.ourId);
-    theaterStore.attach(this);
 
     this.ourPeer.on('isSpeakingChanged', (isSpeaking) => {
       this.updateActiveSpeaker(this.ourId, isSpeaking);
@@ -467,10 +470,13 @@ export class RoomsStore extends EventsEmitter {
       TrunkIPC.getHostedLines() as Promise<TrunkHostedRoom[]>,
       TrunkIPC.getSfu() as Promise<TrunkSfu | null>,
     ]);
-    // A Theater's line is how pals hear it's open, not a party line
-    theaterStore.onLines(allLines, allHosted);
-    const lines = allLines.filter((l) => l.name !== THEATER_LINE);
-    const hosted = allHosted.filter((l) => l.name !== THEATER_LINE);
+    // a Kino's line is how pals hear it's open, not a party line
+    knowKinoLines(
+      allLines.filter((l) => l.name === KINO_LINE).map((l) => l.host)
+    );
+    if (allHosted.some((l) => l.name === KINO_LINE)) checkOurKino(this.ourId);
+    const lines = allLines.filter((l) => l.name !== KINO_LINE);
+    const hosted = allHosted.filter((l) => l.name !== KINO_LINE);
     runInAction(() => {
       this.rtcConfig = { iceServers: this.toRtcIce(ice) };
       this.ourSfu = sfu;
@@ -534,8 +540,8 @@ export class RoomsStore extends EventsEmitter {
       this.onSignal(event.recv.from, event.recv.sig);
     } else if ('open' in event) {
       const { from, name, title } = event.open;
-      if (name === THEATER_LINE) {
-        theaterStore.onLineOpen(from, title);
+      if (name === KINO_LINE) {
+        onKinoLine(from, title, this.ourId);
         return;
       }
       this.upsertLine(from, name, title, '', !!event.open['sfu-base']);
@@ -557,8 +563,8 @@ export class RoomsStore extends EventsEmitter {
         this.ourPeer.mute();
       }
     } else if ('shut' in event) {
-      if (event.shut.name === THEATER_LINE) {
-        theaterStore.onLineShut(event.shut.from);
+      if (event.shut.name === KINO_LINE) {
+        onKinoLineShut(event.shut.from);
         return;
       }
       const rid = lineRid(event.shut.from, event.shut.name);
@@ -633,8 +639,8 @@ export class RoomsStore extends EventsEmitter {
   // Incoming: `from` is the ames source, never a claim in the payload.
   @action
   onSignal(from: string, sig: TrunkSig) {
-    // Theater does its own handshake over trunk's signals
-    if (isTheaterSig(sigId(sig))) return theaterStore.onSignal(from, sig);
+    // Kino does its own handshake over trunk's signals, in its own window
+    if (isKinoSig(sigId(sig))) return onKinoSignal(from, sig);
     if ('ring' in sig) return this.onRing(from, sig.ring.id);
     const id = sigId(sig);
     const roomRid = ridOfRoomSig(id);

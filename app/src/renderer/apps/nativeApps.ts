@@ -1,9 +1,13 @@
+import { getKinoTile } from 'os/services/ship/kino/kino.tile';
+
+
 type NativeAppType = {
   id: string;
   title: string;
   type: 'native' | 'web' | 'urbit';
   color: string;
   icon?: string;
+  image?: string;
   native?: {
     hideTitlebarBorder?: boolean;
     noTitlebar?: boolean;
@@ -129,12 +133,12 @@ export const nativeApps: AppManifestMap = {
       hideTitlebarBorder: true,
     },
   },
-  'os-theater': {
-    id: 'os-theater',
-    title: 'Theater',
+  'os-kino': {
+    id: 'os-kino',
+    title: 'Kino',
     type: 'native',
-    color: '#e3e5ec',
-    icon: 'AppIconTheater',
+    color: getKinoTile.color,
+    image: getKinoTile.image,
     native: {
       hideTitlebarBorder: true,
     },

@@ -1,6 +1,10 @@
-// Theater: watch a video together, ship to ship.
+// Kino: watch a video together, ship to ship.
 //
-// One ship hosts a Theater; friends join it by the host's @p. Nothing
+// It grew out of Realm's Theater, and still speaks its language: the
+// ids below keep the old name, so Kino and Realms that have it watch
+// together.
+//
+// One ship hosts a Kino; friends join it by the host's @p. Nothing
 // here depends on a room's roster, presence or a call server. The
 // handshake rides %trunk's 1:1 signals, which pass between any two
 // ships (only rings are filtered by the call policy):
@@ -12,7 +16,9 @@
 //   either           hangup (same id)                 gone
 //   host -> viewer   offer  theater/seen/<nonce>     "your request arrived"
 //   friend -> host   offer  theater/seen/<nonce>     "your invitation arrived"
-//   us -> us         offer  theater/ping/<nonce>     can Realm hear our ship?
+//   us -> us         offer  theater/ping/<nonce>     can Kino hear our ship?
+//   us -> us         offer  theater/who/<nonce>      is one of our devices hosting?
+//   us -> us         offer  theater/mine/<nonce>     this device is (or has that request)
 //
 // The media then runs straight from the host to each viewer: the film's
 // picture and stereo sound, and a voice track both ways. The host mixes
@@ -20,7 +26,7 @@
 // themselves) and nothing is ever renegotiated. A data channel on the
 // same connection carries play, pause and seek, who is watching, and
 // chat. Other clients ignore signals whose ids they don't know, so a
-// Theater never rings anyone.
+// Kino never rings anyone.
 //
 // Instead of streaming, the host can give everyone a copy of the file
 // first (sent over the same connection, saved to disk by the main
@@ -28,20 +34,25 @@
 // themselves. Then each computer plays its own and follows the host's
 // play, pause and seek.
 //
-// Pals find a Public or Friends Theater on their home screen: it is
+// Pals find a Public or Friends Kino on their home screen: it is
 // announced as a %trunk line named realm-theater whose members are our
 // mutual pals. %trunk tells each member once when it opens, changes or
 // closes, and their ship keeps the list, so nobody polls anyone.
-import { action, makeObservable, observable, runInAction } from 'mobx';
+import { configure, makeObservable, observable, runInAction } from 'mobx';
 
-import type {
-  TrunkHostedRoom,
-  TrunkLine,
-  TrunkSig,
-} from 'os/services/ship/trunk/trunk.types';
-import type { RoomsStore } from 'renderer/apps/Rooms/store/RoomsStore';
-import { fingerprint } from 'renderer/apps/Rooms/store/trunkProtocol';
-import { FriendsIPC, TheaterIPC, TrunkIPC } from 'renderer/stores/ipc';
+import {
+  fingerprint,
+  FriendsIPC,
+  notify,
+  CopyIPC,
+  TrunkIPC,
+  type TrunkHostedRoom,
+  type TrunkLine,
+  type TrunkSig,
+} from './shims';
+
+// the desktop's store, as it is: its changes needn't all be in actions
+configure({ enforceActions: 'never' });
 
 import {
   Player,
@@ -55,9 +66,13 @@ const SIG = 'theater/';
 const INVITE = 'theater/invite/';
 const INVITE_SDP = 'realm-theater:';
 const SEEN = 'theater/seen/';
-/** the %trunk line that tells pals our Theater is open */
-export const THEATER_LINE = 'realm-theater';
+/** the %trunk line that tells pals our Kino is open */
+export const KINO_LINE = 'realm-theater';
 const PING = 'theater/ping/';
+const MINE = 'theater/mine/';
+const WHO = 'theater/who/';
+/** how long our other devices get to say they're the ones hosting */
+const TAKEN_WAIT_MS = 4_000;
 
 const MAX_VIEWERS = 8;
 const KNOCK_MS = 60_000;
@@ -70,7 +85,7 @@ const FILM_AUDIO_BITRATE = 256_000;
 /** a signal to ourselves comes back in well under a second */
 const PING_MS = 6_000;
 const CHECK_EVERY_MS = 120_000;
-/** how long before a viewer says the host's Realm hasn't answered */
+/** how long before a viewer says the host hasn't answered */
 const SEEN_WAIT_MS = 15_000;
 const INVITE_ACK_MS = 20_000;
 
@@ -90,13 +105,13 @@ const READY_MS = 25_000;
 const ANNOUNCE_CHECK_MS = 10 * 60_000;
 
 const DEAF =
-  "Realm isn't hearing back from your ship, so friends' join requests and invitations can't reach you. Quit and reopen Realm. If that doesn't help, check that %trunk is running on your ship.";
+  "Kino isn't hearing back from your ship, so friends' join requests and invitations can't reach you. Reload Kino. If that doesn't help, check that %trunk is running on your ship.";
 
 const seenSig = (n: string): TrunkSig => ({
   offer: { id: `${SEEN}${n}`, sdp: '', fpr: '' },
 });
 
-export const isTheaterSig = (id: string) => id.startsWith(SIG);
+export const isKinoSig = (id: string) => id.startsWith(SIG);
 
 const sigIdOf = (sig: TrunkSig): string =>
   'ring' in sig
@@ -171,21 +186,6 @@ const iceDone = (pc: RTCPeerConnection) =>
     });
   });
 
-const notify = (title: string, body: string) => {
-  try {
-    const n = new Notification(title, { body, silent: false });
-    n.onclick = () => {
-      import('renderer/stores/app.store').then(({ appState }) =>
-        import('renderer/apps/nativeApps').then(({ nativeApps }) =>
-          appState.shellStore.openWindow(nativeApps['os-theater'] as any)
-        )
-      );
-    };
-  } catch (e) {
-    // no notifications here; the Theater window shows it anyway
-  }
-};
-
 /** who comes straight in; everyone else knocks */
 export type Access = 'public' | 'friends' | 'invite';
 /** how a file reaches everyone */
@@ -211,7 +211,7 @@ export type MovieControl = {
 };
 /** got: how much of a copy they have (0..1), -1 if they can't keep one */
 export type Member = { ship: string; mic: boolean; got?: number | null };
-export type PalTheater = { host: string; title: string };
+export type PalKino = { host: string; title: string };
 export type ChatLine = { from: string; text: string; time: number };
 export type Knock = { ship: string; id: string; sdp: string; at: number };
 export type Invite = { host: string; title: string; at: number };
@@ -260,48 +260,52 @@ type Msg =
   | { t: 'mic'; on: boolean }
   | { t: 'bye'; why?: string };
 
-export class TheaterStore {
-  @observable ourId = '';
-  @observable mode: 'idle' | 'hosting' | 'joining' | 'watching' = 'idle';
-  /** the Theater's name */
-  @observable title = '';
+export class KinoStore {
+  ourId = '';
+  mode: 'idle' | 'hosting' | 'joining' | 'watching' = 'idle';
+  /** the Kino's name */
+  title = '';
   /** the host's @p (ours when hosting) */
-  @observable host = '';
-  @observable roster: Member[] = [];
+  host = '';
+  roster: Member[] = [];
   /** the film's state; `at` is when we learned it, for the time line */
-  @observable movie: (MovieState & { at: number }) | null = null;
-  @observable chat: ChatLine[] = [];
-  @observable knocks: Knock[] = [];
-  @observable invites: Invite[] = [];
-  @observable invited: string[] = [];
-  @observable recent: string[] = [];
-  @observable error: string | null = null;
-  @observable notice: string | null = null;
-  @observable status: string | null = null;
-  @observable micOn = false;
-  @observable savedTitle = '';
+  movie: (MovieState & { at: number }) | null = null;
+  chat: ChatLine[] = [];
+  knocks: Knock[] = [];
+  invites: Invite[] = [];
+  invited: string[] = [];
+  recent: string[] = [];
+  error: string | null = null;
+  notice: string | null = null;
+  status: string | null = null;
+  micOn = false;
+  savedTitle = '';
   /** viewer: the film as it arrives */
-  @observable filmStream: MediaStream | null = null;
+  filmStream: MediaStream | null = null;
   /** what plays here: the host's film, or a viewer's own copy or link */
-  @observable player: Player | null = null;
+  player: Player | null = null;
   /** bumped when the player changes state, to redraw controls */
-  @observable playerTick = 0;
-  @observable movieTitle = '';
+  playerTick = 0;
+  movieTitle = '';
   /** host: who comes straight in */
-  @observable access: Access = 'friends';
+  access: Access = 'friends';
   /** host: stream the file, or give everyone a copy first */
-  @observable delivery: Delivery = 'stream';
+  delivery: Delivery = 'stream';
   /** only the host plays, pauses and skips */
-  @observable hostOnly = false;
+  hostOnly = false;
   /** viewer: our copy so far, while it arrives */
-  @observable copy: { got: number; size: number; failed?: string } | null =
+  copy: { got: number; size: number; failed?: string } | null =
     null;
-  /** Theaters our pals have open, as their ships told ours */
-  @observable palTheaters: PalTheater[] = [];
+  /** Kinos our pals have open, as their ships told ours */
+  palKinos: PalKino[] = [];
   /** whether a signal to our own ship came back: null until checked */
-  @observable hearing: boolean | null = null;
+  hearing: boolean | null = null;
 
-  private rooms: RoomsStore | null = null;
+  /** %trunk on our ship: whether it's there, and its ICE servers */
+  private trunk: { ready: boolean; ice: RTCIceServer[] } = {
+    ready: false,
+    ice: [],
+  };
   private viewers = new Map<string, Viewer>();
   private joined: Joined | null = null;
   private joinTimer: ReturnType<typeof setTimeout> | null = null;
@@ -325,6 +329,8 @@ export class TheaterStore {
   private windowTimer: ReturnType<typeof setTimeout> | null = null;
   private windowOpen = false;
   private pings = new Map<string, () => void>();
+  /** join requests another of our devices is answering */
+  private taken = new Set<string>();
   private checking: Promise<boolean> | null = null;
   private joinSeen = false;
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
@@ -334,8 +340,35 @@ export class TheaterStore {
   >();
 
   constructor() {
-    makeObservable(this);
-    // keep checking while it matters: a Theater open, or the window up
+    makeObservable(this, {
+      ourId: observable,
+      mode: observable,
+      title: observable,
+      host: observable,
+      roster: observable,
+      movie: observable.ref,
+      chat: observable,
+      knocks: observable,
+      invites: observable,
+      invited: observable,
+      recent: observable,
+      error: observable,
+      notice: observable,
+      status: observable,
+      micOn: observable,
+      savedTitle: observable,
+      filmStream: observable.ref,
+      player: observable.ref,
+      playerTick: observable,
+      movieTitle: observable,
+      access: observable,
+      delivery: observable,
+      hostOnly: observable,
+      copy: observable.ref,
+      palKinos: observable,
+      hearing: observable,
+    });
+    // keep checking while it matters: a Kino open, or the window up
     // to receive invitations
     setInterval(() => {
       if (this.ready && (this.windowOpen || this.mode === 'hosting'))
@@ -345,27 +378,24 @@ export class TheaterStore {
     setInterval(() => {
       if (this.mode === 'hosting') this.announce(true);
     }, ANNOUNCE_CHECK_MS);
-    window.addEventListener('beforeunload', () => {
-      if (this.announced !== null) TrunkIPC.closeRoom(THEATER_LINE);
+    // closed: pals stop seeing it, and everyone here hears it at once
+    window.addEventListener('pagehide', () => {
+      if (this.mode === 'hosting') this.closeKino();
+      else if (this.active) this.leave();
     });
   }
 
-  @action
-  attach(rooms: RoomsStore) {
-    this.rooms = rooms;
-    if (this.ourId !== rooms.ourId) {
-      this.ourId = rooms.ourId;
+  attach(ourId: string, trunk: { ready: boolean; ice: RTCIceServer[] }) {
+    this.trunk = trunk;
+    if (this.ourId !== ourId) {
+      this.ourId = ourId;
       this.load();
     }
   }
 
-  /** Theater needs %trunk on our ship for the handshake. */
+  /** Kino needs %trunk on our ship for the handshake. */
   get ready() {
-    return this.rooms?.status === 'connected';
-  }
-
-  get trunkStatus() {
-    return this.rooms?.status ?? 'disconnected';
+    return this.trunk.ready;
   }
 
   get active() {
@@ -375,10 +405,9 @@ export class TheaterStore {
   // ------------------ saved bits ------------------ //
 
   private get key() {
-    return `realm.theater.${this.ourId}`;
+    return `kino.${this.ourId}`;
   }
 
-  @action
   private load() {
     try {
       const raw = JSON.parse(localStorage.getItem(this.key) || '{}');
@@ -408,36 +437,31 @@ export class TheaterStore {
     );
   }
 
-  @action
   private remember(host: string) {
     this.recent = [host, ...this.recent.filter((h) => h !== host)].slice(0, 8);
     this.save();
   }
 
-  @action
   forget(host: string) {
     this.recent = this.recent.filter((h) => h !== host);
     this.save();
   }
 
-  @action
   uninvite(ship: string) {
     this.invited = this.invited.filter((s) => s !== ship);
     this.save();
   }
 
-  @action
   clearError() {
     this.error = null;
   }
 
-  @action
   clearNotice() {
     this.notice = null;
   }
 
   private iceConfig(): RTCConfiguration {
-    return { iceServers: this.rooms?.rtcConfig.iceServers ?? [] };
+    return { iceServers: this.trunk.ice };
   }
 
   /** Resolves false (and says so) if our own ship refused to send it. */
@@ -447,7 +471,7 @@ export class TheaterStore {
       () => {
         runInAction(
           () =>
-            (this.error = `Your ship wouldn't send that to ${ship}. Is Realm still connected to your ship?`)
+            (this.error = `Your ship wouldn't send that to ${ship}. Is Kino still connected to your ship?`)
         );
         return false;
       }
@@ -505,11 +529,19 @@ export class TheaterStore {
   // ------------------ signals ------------------ //
 
   // `from` is the ames source, never a claim in the payload
-  @action
   onSignal(from: string, sig: TrunkSig) {
     const id = sigIdOf(sig);
     if (id.startsWith(PING)) {
       if (from === this.ourId) this.pings.get(id.slice(PING.length))?.();
+      return;
+    }
+    if (id.startsWith(WHO)) {
+      if (from === this.ourId && this.mode === 'hosting')
+        this.send(this.ourId, { offer: { id: `${MINE}${id.slice(WHO.length)}`, sdp: '', fpr: '' } });
+      return;
+    }
+    if (id.startsWith(MINE)) {
+      if (from === this.ourId) this.taken.add(id.slice(MINE.length));
       return;
     }
     if (id.startsWith(SEEN)) {
@@ -536,19 +568,18 @@ export class TheaterStore {
     if (!j || j.id !== id || from !== this.host) return;
     if ('accept' in sig) this.onAccepted(sig.accept.sdp);
     else if ('reject' in sig) this.onRejected(sig.reject.reason);
-    else if ('hangup' in sig) this.endWatching(`${from} closed the Theater.`);
+    else if ('hangup' in sig) this.endWatching(`${from} closed the Kino.`);
   }
 
   // ------------------ hosting ------------------ //
 
-  @action
-  openTheater(title: string) {
+  openKino(title: string) {
     if (!this.ready) {
-      this.error = "Theater needs %trunk on your ship. Open Rooms' settings.";
+      this.error = "Kino needs %trunk on your ship. Install %trunk on your ship (it's what calls and rooms use).";
       return;
     }
     if (this.active) return;
-    const name = title.trim().slice(0, 80) || `${this.ourId}'s Theater`;
+    const name = title.trim().slice(0, 80) || `${this.ourId}'s Kino`;
     this.mode = 'hosting';
     this.title = name;
     this.host = this.ourId;
@@ -562,8 +593,7 @@ export class TheaterStore {
     this.announce();
   }
 
-  @action
-  closeTheater(why = 'closed') {
+  closeKino(why = 'closed') {
     if (this.mode !== 'hosting') return;
     this.broadcast({ t: 'bye', why });
     this.viewers.forEach((v) => {
@@ -584,15 +614,20 @@ export class TheaterStore {
     this.announce();
   }
 
-  @action
   private onJoinOffer(from: string, id: string, sdp: string) {
+    const n = id.split('/')[2] ?? '';
     if (this.mode !== 'hosting') {
-      this.send(from, { reject: { id, reason: 'not open' } });
+      // another of our devices may be the one hosting: it says so
+      setTimeout(() => {
+        if (!this.taken.delete(n)) this.send(from, { reject: { id, reason: 'not open' } });
+      }, TAKEN_WAIT_MS);
       return;
     }
     // say at once that it arrived, so they don't wait in the dark
-    const n = id.split('/')[2];
-    if (n) this.send(from, seenSig(n));
+    if (n) {
+      this.send(from, seenSig(n));
+      this.send(this.ourId, { offer: { id: `${MINE}${n}`, sdp: '', fpr: '' } });
+    }
     // the same ship again (a reload, a second try): the new one wins
     const old = this.viewers.get(from);
     if (old) {
@@ -618,7 +653,6 @@ export class TheaterStore {
     return false;
   }
 
-  @action
   private knock(from: string, id: string, sdp: string) {
     const knock = { ship: from, id, sdp, at: Date.now() };
     this.knocks.push(knock);
@@ -632,10 +666,7 @@ export class TheaterStore {
         this.refuse(knock, 'no answer');
       }, KNOCK_MS)
     );
-    notify(
-      `${from} wants to join your Theater`,
-      'Open Theater to let them in.'
-    );
+    notify(`${from} wants to come in`);
   }
 
   private refuse(k: Knock, reason: string) {
@@ -645,7 +676,6 @@ export class TheaterStore {
     this.send(k.ship, { reject: { id: k.id, reason } });
   }
 
-  @action
   letIn(ship: string) {
     const k = this.knocks.find((x) => x.ship === ship);
     if (!k) return;
@@ -660,7 +690,6 @@ export class TheaterStore {
     this.admit(k.ship, k.id, k.sdp);
   }
 
-  @action
   decline(ship: string) {
     const k = this.knocks.find((x) => x.ship === ship);
     if (!k) return;
@@ -700,7 +729,7 @@ export class TheaterStore {
       const audios = ts.filter((t) => t.receiver.track.kind === 'audio');
       const film = audios[0];
       const voice = audios[1];
-      if (!video || !film || !voice) throw new Error('not a Theater offer');
+      if (!video || !film || !voice) throw new Error('not a Kino offer');
       video.direction = 'sendonly';
       film.direction = 'sendonly';
       voice.direction = 'sendrecv';
@@ -780,7 +809,6 @@ export class TheaterStore {
     };
   }
 
-  @action
   private dropViewer(ship: string, id?: string) {
     const v = this.viewers.get(ship);
     if (!v || (id && v.id !== id)) return;
@@ -810,7 +838,6 @@ export class TheaterStore {
     this.viewers.forEach((v) => this.sendTo(v, msg));
   }
 
-  @action
   private publishRoster() {
     if (this.mode !== 'hosting') return;
     const copying = this.source?.kind === 'copy';
@@ -825,7 +852,6 @@ export class TheaterStore {
     this.broadcast({ t: 'roster', roster });
   }
 
-  @action
   private addChat(from: string, raw: string) {
     const text = String(raw ?? '')
       .trim()
@@ -837,7 +863,6 @@ export class TheaterStore {
     this.broadcast({ t: 'chat', ...line });
   }
 
-  @action
   invite(raw: string) {
     const ship = normalizeShip(raw);
     if (!ship) {
@@ -863,17 +888,16 @@ export class TheaterStore {
           if (!this.pendingInvites.delete(n)) return;
           runInAction(
             () =>
-              (this.notice = `No word back from ${ship}'s Realm yet. If they don't see your invitation, they may be offline, or need to reopen or update Realm. They can still join with your name, ${this.ourId}.`)
+              (this.notice = `No word back from ${ship} yet. If they don't see your invitation, they may be offline, or not have Realm or Kino open. They can still join with your name, ${this.ourId}.`)
           );
         }, INVITE_ACK_MS),
       });
       this.send(ship, { offer: { id: `${INVITE}${n}`, sdp, fpr: '' } });
-      this.notice = `Invited ${ship}. They can join from their Theater.`;
+      this.notice = `Invited ${ship}. They can join from their Kino.`;
     }
     return true;
   }
 
-  @action
   private onSeen(from: string, n: string) {
     const j = this.joined;
     if (
@@ -885,18 +909,17 @@ export class TheaterStore {
       this.joinSeen = true;
       if (this.seenTimer) clearTimeout(this.seenTimer);
       this.seenTimer = null;
-      this.status = `${from}'s Realm got your request. Waiting for them to let you in…`;
+      this.status = `${from} got your request. Waiting for them to let you in…`;
       return;
     }
     const p = this.pendingInvites.get(n);
     if (p && p.ship === from) {
       clearTimeout(p.timer);
       this.pendingInvites.delete(n);
-      this.notice = `${from}'s Realm got your invitation.`;
+      this.notice = `${from} got your invitation.`;
     }
   }
 
-  @action
   private onInviteFailed(from: string, n: string) {
     const p = this.pendingInvites.get(n);
     if (!p || p.ship !== from) return;
@@ -924,7 +947,7 @@ export class TheaterStore {
       URL.revokeObjectURL(url);
       runInAction(
         () =>
-          (this.error = `Realm can't play ${file.name}. MP4 and MKV files with H.264 or HEVC video and AAC sound always work.`)
+          (this.error = `Kino can't play ${file.name}. MP4 and MKV files with H.264 or HEVC video and AAC sound always work.`)
       );
       return;
     }
@@ -943,7 +966,20 @@ export class TheaterStore {
         size: file.size,
       };
     } else {
-      const cap: MediaStream = (p.el as any).captureStream();
+      const el = p.el as any;
+      const grab = el.captureStream ?? el.mozCaptureStream;
+      if (!grab) {
+        p.destroy();
+        URL.revokeObjectURL(url);
+        this.movieUrl = null;
+        runInAction(
+          () =>
+            (this.error =
+              "This browser can't stream a file as it plays. Choose “Give everyone a copy” instead, or host from Realm or Chrome.")
+        );
+        return;
+      }
+      const cap: MediaStream = grab.call(el);
       // a captured element swaps its tracks when it seeks past the end or
       // restarts; send whatever it has now
       cap.onaddtrack = () => this.viewers.forEach((v) => this.fillFilm(v));
@@ -975,7 +1011,7 @@ export class TheaterStore {
       runInAction(
         () =>
           (this.error =
-            "That isn't a link Realm can play. Paste a YouTube link, or a link to a video file (MP4 or WebM).")
+            "That isn't a link Kino can play. Paste a YouTube link, or a link to a video file (MP4 or WebM).")
       );
       return false;
     }
@@ -1003,7 +1039,7 @@ export class TheaterStore {
         () =>
           (this.error = yt
             ? "YouTube won't play that video here. Its owner may not allow it outside YouTube."
-            : "Realm can't play that link. It needs to be a video file (MP4 or WebM), or a YouTube video.")
+            : "Kino can't play that link. It needs to be a video file (MP4 or WebM), or a YouTube video.")
       );
       return false;
     }
@@ -1041,7 +1077,6 @@ export class TheaterStore {
     throw new Error('no player for that');
   }
 
-  @action
   private showPlayer(p: Player, title: string) {
     this.player = p;
     this.movieTitle = title;
@@ -1049,7 +1084,6 @@ export class TheaterStore {
     this.sendMovieState();
   }
 
-  @action
   private onPlayerChange() {
     this.playerTick += 1;
     if (this.mode === 'hosting') this.sendMovieState();
@@ -1080,14 +1114,13 @@ export class TheaterStore {
       runInAction(
         () =>
           (this.notice = noPicture
-            ? `${name} plays, but its picture is in a format Realm can't show. Converting it fixes that: ${fix}`
-            : `No sound is coming from ${name}. If it should have sound, it's in a format Realm can't play (often AC3 or DTS in MKV files). Converting just the sound fixes that and keeps the picture as it is: ${fix}`)
+            ? `${name} plays, but its picture is in a format Kino can't show. Converting it fixes that: ${fix}`
+            : `No sound is coming from ${name}. If it should have sound, it's in a format Kino can't play (often AC3 or DTS in MKV files). Converting just the sound fixes that and keeps the picture as it is: ${fix}`)
       );
     };
     el.addEventListener('timeupdate', check);
   }
 
-  @action
   stopMovie(tell = true) {
     if (this.stateTimer) clearInterval(this.stateTimer);
     this.stateTimer = null;
@@ -1228,27 +1261,24 @@ export class TheaterStore {
 
   // ------------------ settings (host) ------------------ //
 
-  @action
   setAccess(a: Access) {
     this.access = a;
     this.save();
     this.announce();
   }
 
-  @action
   setDelivery(d: Delivery) {
     this.delivery = d;
     this.save();
   }
 
-  @action
   setHostOnly(on: boolean) {
     this.hostOnly = on;
     if (this.mode === 'hosting')
       this.broadcast({ t: 'settings', hostOnly: on });
   }
 
-  /** Our mutual pals, from %pals via Realm's friends list; cached a minute. */
+  /** Our mutual pals, from %pals cached a minute. */
   private async loadPals(fresh = false): Promise<Set<string>> {
     if (!fresh && this.pals && Date.now() - this.pals.at < PALS_TTL_MS)
       return this.pals.set;
@@ -1269,7 +1299,7 @@ export class TheaterStore {
   }
 
   /**
-   * Tell our pals (or stop telling them) that our Theater is open, by
+   * Tell our pals (or stop telling them) that our Kino is open, by
    * opening or closing its %trunk line. Sent only when something they'd
    * see changed: the title, the pals, or whether it's listed at all.
    */
@@ -1278,7 +1308,7 @@ export class TheaterStore {
     if (!listed) {
       if (this.announced === null) return;
       this.announced = null;
-      TrunkIPC.closeRoom(THEATER_LINE).catch(() => {});
+      TrunkIPC.closeRoom(KINO_LINE).catch(() => {});
       return;
     }
     const pals = [...(await this.loadPals(fresh))].sort();
@@ -1286,49 +1316,52 @@ export class TheaterStore {
     const key = JSON.stringify([this.title, pals]);
     if (key === this.announced) return;
     this.announced = key;
-    TrunkIPC.openRoom(THEATER_LINE, this.title, pals, []).catch(() => {
+    TrunkIPC.openRoom(KINO_LINE, this.title, pals, []).catch(() => {
       this.announced = null;
     });
   }
 
-  // ------------------ pals' Theaters ------------------ //
+  // ------------------ pals' Kinos ------------------ //
 
-  /** What our ship knows at connect: pals' open Theaters, and our own. */
-  @action
+  /** What our ship knows at connect: pals' open Kinos, and our own. */
   onLines(lines: TrunkLine[], hosted: TrunkHostedRoom[]) {
-    this.palTheaters = (lines ?? [])
-      .filter((l) => l.name === THEATER_LINE)
+    this.palKinos = (lines ?? [])
+      .filter((l) => l.name === KINO_LINE)
       .map((l) => ({
         host: normalizeShip(String(l.host)) ?? '',
         title: l.title ?? '',
       }))
       .filter((t) => t.host && t.host !== this.ourId);
-    // a line left open by a Theater that didn't close (a crash, a quit)
+    // a line left open by a Kino that didn't close (a crash, a quit): close
+    // it, unless another of our devices says it's hosting
     if (
       this.mode !== 'hosting' &&
-      (hosted ?? []).some((h) => h.name === THEATER_LINE)
+      (hosted ?? []).some((h) => h.name === KINO_LINE)
     ) {
-      TrunkIPC.closeRoom(THEATER_LINE).catch(() => {});
+      const n = nonce();
+      this.send(this.ourId, { offer: { id: `${WHO}${n}`, sdp: '', fpr: '' } });
+      setTimeout(() => {
+        if (!this.taken.delete(n) && this.mode !== 'hosting')
+          TrunkIPC.closeRoom(KINO_LINE).catch(() => {});
+      }, TAKEN_WAIT_MS);
     }
   }
 
-  @action
   onLineOpen(from: string, title: string) {
     const host = normalizeShip(String(from));
     if (!host || host === this.ourId) return;
-    const known = this.palTheaters.some((t) => t.host === host);
-    this.palTheaters = [
+    const known = this.palKinos.some((t) => t.host === host);
+    this.palKinos = [
       { host, title: title ?? '' },
-      ...this.palTheaters.filter((t) => t.host !== host),
+      ...this.palKinos.filter((t) => t.host !== host),
     ];
     if (known || this.windowOpen || this.mode !== 'idle') return;
-    notify(`${host} opened a Theater`, title || 'Watch together');
+    notify(`${host} opened a Kino`);
   }
 
-  @action
   onLineShut(from: string) {
     const host = normalizeShip(String(from));
-    this.palTheaters = this.palTheaters.filter((t) => t.host !== host);
+    this.palKinos = this.palKinos.filter((t) => t.host !== host);
   }
 
   /** Read the list again from our own ship: a local scry, no traffic. */
@@ -1336,8 +1369,8 @@ export class TheaterStore {
     try {
       const lines = (await TrunkIPC.getLines()) as TrunkLine[];
       runInAction(() => {
-        this.palTheaters = (lines ?? [])
-          .filter((l) => l.name === THEATER_LINE)
+        this.palKinos = (lines ?? [])
+          .filter((l) => l.name === KINO_LINE)
           .map((l) => ({
             host: normalizeShip(String(l.host)) ?? '',
             title: l.title ?? '',
@@ -1369,6 +1402,14 @@ export class TheaterStore {
   async toggleMic() {
     if (!this.active) return;
     if (!this.micStream) {
+      if (!navigator.mediaDevices) {
+        runInAction(
+          () =>
+            (this.error =
+              'The microphone only works when your ship is opened over https.')
+        );
+        return;
+      }
       try {
         this.micStream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -1381,7 +1422,7 @@ export class TheaterStore {
         runInAction(
           () =>
             (this.error =
-              "Realm can't use your microphone. Check System Settings › Privacy › Microphone.")
+              "Kino can't use your microphone. Allow it for this page, and for Realm in your device's settings.")
         );
         return;
       }
@@ -1405,7 +1446,6 @@ export class TheaterStore {
     }
   }
 
-  @action
   private stopMic() {
     this.micStream?.getTracks().forEach((t) => t.stop());
     this.micStream = null;
@@ -1429,7 +1469,7 @@ export class TheaterStore {
       runInAction(
         () =>
           (this.error =
-            "That's your own ship. Host a Theater instead, and friends join you.")
+            "That's your own ship. Host a Kino instead, and friends join you.")
       );
       return;
     }
@@ -1437,7 +1477,7 @@ export class TheaterStore {
       runInAction(
         () =>
           (this.error =
-            "Theater needs %trunk on your ship. Open Rooms' settings.")
+            "Kino needs %trunk on your ship. Install %trunk on your ship (it's what calls and rooms use).")
       );
       return;
     }
@@ -1499,7 +1539,7 @@ export class TheaterStore {
       });
       await iceDone(pc);
     } catch (e) {
-      this.endWatching("Realm couldn't set up the connection.");
+      this.endWatching("Kino couldn't set up the connection.");
       return;
     }
     if (this.joined?.id !== id) return;
@@ -1514,7 +1554,7 @@ export class TheaterStore {
     });
     if (!sent) {
       this.endWatching(
-        `Your ship wouldn't send your request to ${host}. Is Realm still connected to your ship?`
+        `Your ship wouldn't send your request to ${host}. Is Kino still connected to your ship?`
       );
       return;
     }
@@ -1524,7 +1564,7 @@ export class TheaterStore {
       if (this.mode === 'joining' && this.joined?.id === id && !this.joinSeen)
         runInAction(
           () =>
-            (this.status = `Asked ${host}, but no word back from their Realm yet. Still waiting…`)
+            (this.status = `Asked ${host}, but no word back yet. Still waiting…`)
         );
     }, SEEN_WAIT_MS);
     this.joinTimer = setTimeout(() => {
@@ -1532,7 +1572,7 @@ export class TheaterStore {
         this.endWatching(
           this.joinSeen
             ? `${host} didn't let you in in time. Try again, or ask them to watch for your request.`
-            : `${host}'s Realm never answered. They need Realm open (and connected to their ship) with a Theater open. Quitting and reopening Realm often fixes it.`
+            : `${host} never answered. They need their Kino open on a device that's connected to their ship. Reloading it often helps.`
         );
     }, JOIN_TIMEOUT_MS);
   }
@@ -1547,20 +1587,20 @@ export class TheaterStore {
     try {
       await j.pc.setRemoteDescription({ type: 'answer', sdp: stereoOpus(sdp) });
     } catch (e) {
-      this.endWatching(`${this.host}'s answer didn't make sense to Realm.`);
+      this.endWatching(`${this.host}'s answer didn't make sense to Kino.`);
     }
   }
 
   private onRejected(reason: string) {
     const h = this.host;
     const why: Record<string, string> = {
-      'not open': `${h} doesn't have a Theater open right now.`,
+      'not open': `${h} doesn't have a Kino open right now.`,
       declined: `${h} didn't let you in.`,
       'no answer': `${h} didn't answer your knock.`,
-      full: `${h}'s Theater is full.`,
-      closed: `${h} closed the Theater.`,
+      full: `${h}'s Kino is full.`,
+      closed: `${h} closed the Kino.`,
       unreachable: `Couldn't reach ${h}'s ship.`,
-      'bad offer': `${h}'s Realm couldn't read the request. Is it up to date?`,
+      'bad offer': `${h}'s Kino couldn't read the request. Is it up to date?`,
     };
     this.endWatching(why[reason] ?? `${h} said no: ${reason}.`);
   }
@@ -1610,11 +1650,11 @@ export class TheaterStore {
           if (this.chat.length > 200) this.chat.splice(0, 50);
         }
       });
-      if (msg.t === 'bye') this.endWatching(`${this.host} closed the Theater.`);
+      if (msg.t === 'bye') this.endWatching(`${this.host} closed the Kino.`);
     };
   }
 
-  /** Leave the Theater we're watching. */
+  /** Leave the Kino we're watching. */
   leave() {
     const j = this.joined;
     if (!j) return;
@@ -1623,7 +1663,6 @@ export class TheaterStore {
     this.endWatching(null);
   }
 
-  @action
   private endWatching(why: string | null) {
     const j = this.joined;
     this.joined = null;
@@ -1653,7 +1692,6 @@ export class TheaterStore {
   // ------------------ following the host (viewer) ------------------ //
 
   /** The host's film changed or moved: load what it needs, then follow. */
-  @action
   private onMovie(m: MovieState | null) {
     this.movie = m ? { ...m, at: Date.now() } : null;
     const src = m?.source ?? (m ? { kind: 'stream' as const } : null);
@@ -1682,7 +1720,7 @@ export class TheaterStore {
           (this.error =
             this.source?.kind === 'youtube'
               ? "YouTube won't play this video here."
-              : `Realm can't play the host's link here.`)
+              : `Kino can't play the host's link here.`)
       );
       return;
     }
@@ -1707,7 +1745,6 @@ export class TheaterStore {
   }
 
   /** Our player, our copy and the timer that follows: all gone. */
-  @action
   private dropLocal() {
     if (this.followTimer) clearInterval(this.followTimer);
     this.followTimer = null;
@@ -1715,7 +1752,7 @@ export class TheaterStore {
       this.player?.destroy();
       this.player = null;
     }
-    if (this.localCopy) TheaterIPC.dropCopy(this.localCopy).catch(() => {});
+    if (this.localCopy) CopyIPC.dropCopy(this.localCopy).catch(() => {});
     this.localCopy = null;
     this.copy = null;
     if (this.mode !== 'hosting') this.source = null;
@@ -1764,7 +1801,7 @@ export class TheaterStore {
       failed = true;
       report(-1);
       dc.close();
-      TheaterIPC.dropCopy(local).catch(() => {});
+      CopyIPC.dropCopy(local).catch(() => {});
       runInAction(() => {
         if (this.copy && mine()) this.copy = { ...this.copy, failed: why };
       });
@@ -1782,7 +1819,7 @@ export class TheaterStore {
       batch = [];
       batched = 0;
       queue = queue.then((ok) =>
-        ok ? TheaterIPC.writeCopy(local, offset, data) : false
+        ok ? CopyIPC.writeCopy(local, offset, data) : false
       );
     };
     const finish = async () => {
@@ -1791,10 +1828,10 @@ export class TheaterStore {
       const ok = await queue;
       if (!mine() || failed) return;
       if (!ok) {
-        fail("Realm couldn't save the film.");
+        fail("Kino couldn't save the film.");
         return;
       }
-      const url = await TheaterIPC.finishCopy(local);
+      const url = await CopyIPC.finishCopy(local);
       if (!mine()) return;
       if (!url) {
         fail("The film didn't arrive whole.");
@@ -1825,12 +1862,12 @@ export class TheaterStore {
         }
         size = src.size;
         if (this.localCopy && this.localCopy !== local)
-          TheaterIPC.dropCopy(this.localCopy).catch(() => {});
+          CopyIPC.dropCopy(this.localCopy).catch(() => {});
         runInAction(() => {
           this.localCopy = local;
           this.copy = { got, size };
         });
-        const r = await TheaterIPC.openCopy(local, src.name, src.size).catch(
+        const r = await CopyIPC.openCopy(local, src.name, src.size).catch(
           () => null
         );
         if (r?.ok) {
@@ -1848,7 +1885,7 @@ export class TheaterStore {
         fail(
           r?.why === 'no space'
             ? "There isn't enough free disk space for the film."
-            : "Realm couldn't save the film."
+            : "Kino couldn't save the film."
         );
         return false;
       });
@@ -1896,7 +1933,6 @@ export class TheaterStore {
 
   // ------------------ invitations ------------------ //
 
-  @action
   private onInvite(from: string, sdp: string): boolean {
     if (!sdp.startsWith(INVITE_SDP)) return false;
     let title = '';
@@ -1912,18 +1948,22 @@ export class TheaterStore {
         (i) => i.host !== from && now - i.at < INVITE_TTL_MS
       ),
     ];
-    notify(`${from} invites you to Theater`, title || 'Watch together');
+    notify(`${from} invites you`);
     return true;
   }
 
-  @action
+  /** An invitation Realm heard while Kino was closed, handed over in our address. */
+  invitedBy(host: string, title: string) {
+    this.onInvite(host, INVITE_SDP + JSON.stringify({ title }));
+  }
+
   dismissInvite(host: string) {
     this.invites = this.invites.filter((i) => i.host !== host);
   }
 
   // ------------------ the window ------------------ //
 
-  // Closing the Theater window leaves (or closes) the Theater. A short
+  // Closing the Kino window leaves (or closes) the Kino. A short
   // delay lets a remount of the same window keep it.
   windowOpened() {
     if (this.windowTimer) clearTimeout(this.windowTimer);
@@ -1937,12 +1977,10 @@ export class TheaterStore {
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.windowTimer = setTimeout(() => {
       this.windowTimer = null;
-      if (this.mode === 'hosting') this.closeTheater();
+      if (this.mode === 'hosting') this.closeKino();
       else if (this.joined) this.leave();
     }, 500);
   }
 }
 
-export const theaterStore = new TheaterStore();
-// for trying it out from the developer console
-(window as any).__realmTheater = theaterStore;
+export const store = new KinoStore();

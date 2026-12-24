@@ -11,8 +11,10 @@ import {
 
 import { RealmUpdateBooted } from 'os/realm.types';
 import { ConduitState } from 'os/services/api';
+import { KINO_DESK } from 'os/services/ship/kino/kino.tile';
 import { LexiconUpdateType } from 'os/services/ship/lexicon/lexicon.types';
 import { TroveUpdateType } from 'os/services/ship/trove/trove.types';
+import { farewell } from 'renderer/lib/farewell';
 import { watchOnlineStatus } from 'renderer/lib/offline';
 import { SoundActions } from 'renderer/lib/sound';
 import { MobXAccount } from 'renderer/stores/models/account.model';
@@ -420,6 +422,8 @@ function registerOnUpdateListener() {
   });
 
   window.addEventListener('beforeunload', function (event) {
+    // hosting: everyone watching hears that it closed
+    farewell(KINO_DESK);
     if (event.type === 'beforeunload') {
       console.log('refreshing');
       appState.shellStore.closeDialog();

@@ -12,7 +12,6 @@ import { petPreload } from 'os/services/ship/pet/pet.service';
 import { settingsPreload } from 'os/services/ship/settings/settings.service';
 import { bazaarPreload } from 'os/services/ship/spaces/bazaar.service';
 import { spacesPreload } from 'os/services/ship/spaces/spaces.service';
-import { theaterPreload } from 'os/services/ship/theater/theater.service';
 import { trovePreload } from 'os/services/ship/trove/trove.service';
 import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 
@@ -292,4 +291,3 @@ contextBridge.exposeInMainWorld('troveService', trovePreload);
 contextBridge.exposeInMainWorld('trunkService', trunkPreload);
 contextBridge.exposeInMainWorld('petService', petPreload);
 contextBridge.exposeInMainWorld('grubberyService', grubberyPreload);
-contextBridge.exposeInMainWorld('theaterService', theaterPreload);

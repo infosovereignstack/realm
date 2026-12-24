@@ -17,7 +17,6 @@ import { appRecentsPreload } from 'os/services/ship/spaces/tables/appRecents.tab
 import { trovePreload } from 'os/services/ship/trove/trove.service';
 import { petPreload } from 'os/services/ship/pet/pet.service';
 import { grubberyPreload } from 'os/services/ship/grubbery/grubbery.service';
-import { theaterPreload } from 'os/services/ship/theater/theater.service';
 import { trunkPreload } from 'os/services/ship/trunk/trunk.service';
 import { walletPreload } from 'os/services/ship/wallet/wallet.service';
 
@@ -43,7 +42,6 @@ declare global {
     trunkService: typeof trunkPreload;
     petService: typeof petPreload;
     grubberyService: typeof grubberyPreload;
-    theaterService: typeof theaterPreload;
     notifService: typeof notifPreload;
     friendDb: typeof friendsPreload;
     realm: typeof realmPreload;

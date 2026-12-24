@@ -1,4 +1,4 @@
-// What plays a Theater's film on this computer: a <video> (a file, a
+// What plays a Kino's film on this computer: a <video> (a file, a
 // downloaded copy or a link) or YouTube's embedded player. The store
 // drives either one the same way, to follow the host.
 
@@ -27,7 +27,7 @@ export class VideoPlayer implements Player {
     const v = document.createElement('video');
     v.playsInline = true;
     v.preload = 'auto';
-    v.className = 'theater-video';
+    v.className = 'kino-video';
     v.controls = false;
     v.src = src;
     this.el = v;
@@ -89,7 +89,7 @@ export class VideoPlayer implements Player {
 
 let ytApi: Promise<any> | null = null;
 
-/** YouTube's IFrame Player API, loaded once. Realm's CSP allows it. */
+/** YouTube's IFrame Player API, loaded once.  */
 const loadYouTube = (): Promise<any> => {
   const w = window as any;
   if (w.YT?.Player) return Promise.resolve(w.YT);
@@ -140,7 +140,7 @@ const YT_BUFFERING = 3;
 /**
  * YouTube's player in its frame. The frame loads only once it's on the
  * page, and moving it reloads it, so it is built when the stage mounts it
- * and rebuilt, where it was, if the Theater window is opened again.
+ * and rebuilt, where it was, if the Kino is opened again.
  */
 export class YouTubePlayer implements Player {
   readonly el: HTMLDivElement;
@@ -155,13 +155,20 @@ export class YouTubePlayer implements Player {
   private volume = 1;
   private lastTime = 0;
 
+  private videoId: string;
+  private onChange: () => void;
+  private onFail?: (code: number) => void;
+
   constructor(
-    private videoId: string,
-    private onChange: () => void,
-    private onFail?: (code: number) => void
+    videoId: string,
+    onChange: () => void,
+    onFail?: (code: number) => void
   ) {
+    this.videoId = videoId;
+    this.onChange = onChange;
+    this.onFail = onFail;
     const box = document.createElement('div');
-    box.className = 'theater-video theater-youtube';
+    box.className = 'kino-video kino-youtube';
     this.el = box;
     this.ready = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;

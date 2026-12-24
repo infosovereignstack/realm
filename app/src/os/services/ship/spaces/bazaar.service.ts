@@ -6,7 +6,7 @@ import AbstractService, { ServiceOptions } from '../../abstract.service';
 import { APIConnection } from '../../api';
 import { grubberyTiles } from '../grubbery/grubbery.tiles';
 import { petTile } from '../pet/pet.tile';
-import { theaterTile } from '../theater/theater.tile';
+import { getKinoTile } from '../kino/kino.tile';
 import { BazaarUpdateType } from './bazaar.types';
 import { AppPublishersTable } from './tables/appPublishers.table';
 import { AppRecentsTable } from './tables/appRecents.table';
@@ -68,7 +68,9 @@ export class BazaarService extends AbstractService<BazaarUpdateType> {
     // installed (Realm installs it in the background, switched off).
     this.tables?.appCatalog.addSiteApp(petTile);
     grubberyTiles.forEach((t) => this.tables?.appCatalog.addSiteApp(t));
-    this.tables?.appCatalog.addSiteApp(theaterTile);
+    // Kino is an app on the ship; until it's there, a tile that gets it
+    // (the launcher shows one or the other)
+    this.tables?.appCatalog.addSiteApp(getKinoTile);
     this.sendUpdate({
       type: 'initial',
       payload: this.tables?.appCatalog.getCatalog(),

@@ -65,7 +65,7 @@ export const installTrunkBridge = () => {
   });
 
   // The one header hook this session may have (a second replaces the
-  // first), so it also serves Theater: YouTube refuses an embed with no
+  // first), so it also serves YouTube players in Realm's own pages: YouTube refuses an embed with no
   // Referer (error 153), and Realm's file:// page sends none. YouTube asks
   // apps without a web origin to identify as https://<app id>.
   session.defaultSession.webRequest.onBeforeSendHeaders(

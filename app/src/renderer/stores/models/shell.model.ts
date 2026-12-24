@@ -3,6 +3,7 @@ import { applySnapshot, getSnapshot, Instance, types } from 'mobx-state-tree';
 
 import { Bookmark } from 'os/services/ship/spaces/tables/bookmarks.table';
 import { getDefaultAppDimensions } from 'renderer/lib/dimensions';
+import { farewell } from 'renderer/lib/farewell';
 
 import {
   getCenteredPosition,
@@ -338,6 +339,12 @@ export const ShellModel = types
       return window.electron.app.toggleDevTools();
     },
     closeWindow(appId: string) {
+      const goodbye = farewell(appId);
+      if (goodbye) goodbye.then(() => this.dropWindow(appId));
+      else this.dropWindow(appId);
+    },
+    dropWindow(appId: string) {
+      if (!self.windows.has(appId)) return;
       const windows = Array.from(self.windows.values());
       self.nativeConfig.delete(appId);
       const activeWindow = windows.find(

@@ -21,7 +21,6 @@ import { ShipDB } from './ship.db';
 import { Credentials } from './ship.types.ts';
 import BazaarService from './spaces/bazaar.service';
 import SpacesService from './spaces/spaces.service';
-import TheaterService from './theater/theater.service';
 import TroveService from './trove/trove.service';
 import TrunkService from './trunk/trunk.service';
 import WalletService from './wallet/wallet.service';
@@ -86,7 +85,6 @@ export class ShipService extends AbstractService<any> {
     trunk: TrunkService;
     pet: PetService;
     grubbery: GrubberyService;
-    theater: TheaterService;
   };
 
   constructor(
@@ -201,7 +199,6 @@ export class ShipService extends AbstractService<any> {
       trunk: new TrunkService(this.serviceOptions),
       pet: new PetService(this.serviceOptions),
       grubbery: new GrubberyService(this.serviceOptions),
-      theater: new TheaterService(this.serviceOptions),
     };
   }
 
@@ -289,7 +286,6 @@ export class ShipService extends AbstractService<any> {
     this.services?.trunk.reset();
     this.services?.pet.reset();
     this.services?.grubbery.reset();
-    this.services?.theater.dropAll();
   }
 
   public async cleanup() {
