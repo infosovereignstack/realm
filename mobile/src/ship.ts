@@ -20,12 +20,20 @@ interface ShipPlugin {
   subscribe(o: { app: string; path: string }): Promise<void>;
   unsubscribe(o: { app: string; path: string }): Promise<void>;
   setOpenChat(o: { chat: string | null }): Promise<void>;
+  /** what the service heard since the page last looked (Feed.java), from the phone itself */
+  missed(o: { since: number; n: number }): Promise<{
+    since: number;
+    n: number;
+    whole: boolean;
+    facts: { app: string; path: string; json: string }[];
+    activity: Record<string, any>;
+  }>;
   notificationState(): Promise<NotificationState>;
   allowNotifications(): Promise<NotificationState>;
   allowBackground(): Promise<NotificationState>;
   addListener(
     event: 'fact',
-    fn: (e: { app: string; path: string; json: string }) => void
+    fn: (e: { app: string; path: string; json: string; n?: number }) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     event: 'status',
@@ -82,6 +90,10 @@ interface ShipPlugin {
     why?: string;
   }): Promise<void>;
   setSpeaker(o: { on: boolean }): Promise<void>;
+  /** the sound of a call we placed ringing at the other end (Calls.java) */
+  dialTone(o: { on: boolean }): Promise<void>;
+  /** someone came into the room we're in, or left it */
+  chime(o: { joined: boolean }): Promise<void>;
   addListener(
     event: 'callAction',
     fn: (e: { id: string; action: 'decline' | 'hangup' }) => void
@@ -207,47 +219,12 @@ export type SharedItems = { text: string; files: SharedFile[] };
 
 export const Ship = registerPlugin<ShipPlugin>('Ship');
 
-/**
- * Reads from the ship under way (chats, apps, members…): the status dot
- * turns blue while there are any. Reads quicker than a moment don't show,
- * and the blue stays a moment, so the dot doesn't flicker.
- */
-let reading = 0;
-let syncing = false;
-let showTimer: any = null;
-let hideTimer: any = null;
-const syncWatchers = new Set<(on: boolean) => void>();
-function setSyncing(on: boolean) {
-  if (on === syncing) return;
-  syncing = on;
-  syncWatchers.forEach((f) => f(on));
-}
-export function onSyncing(f: (on: boolean) => void) {
-  syncWatchers.add(f);
-  f(syncing);
-  return () => void syncWatchers.delete(f);
-}
-export async function tracked<T>(p: Promise<T>): Promise<T> {
-  if (reading++ === 0) {
-    clearTimeout(hideTimer);
-    if (!syncing) showTimer = setTimeout(() => setSyncing(true), 300);
-  }
-  try {
-    return await p;
-  } finally {
-    if (--reading === 0) {
-      clearTimeout(showTimer);
-      hideTimer = setTimeout(() => setSyncing(false), 500);
-    }
-  }
-}
-
 export async function scry<T = any>(
   app: string,
   path: string
 ): Promise<T | null> {
   try {
-    const { json } = await tracked(Ship.scry({ app, path }));
+    const { json } = await Ship.scry({ app, path });
     return json ? (JSON.parse(json) as T) : null;
   } catch {
     return null;
@@ -290,21 +267,58 @@ type FactFn = (json: any) => void;
 const handlers = new Map<string, Set<FactFn>>();
 let listening = false;
 
+function deliver(app: string, path: string, text: string) {
+  const set = handlers.get(`${app} ${path}`);
+  if (!set) return;
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return;
+  }
+  set.forEach((f) => f(json));
+}
+
+/**
+ * How far this page has followed what the service hears from the ship:
+ * [since] names an unbroken stretch of listening, [n] the last event in it.
+ * Kept with the cached inbox, so the next page picks up from there.
+ */
+export type FeedMark = { since: number; n: number };
+let mark: FeedMark = { since: 0, n: 0 };
+export const feedMark = (): FeedMark => mark;
+export const setFeedMark = (m: FeedMark) => {
+  mark = m;
+};
+
+/**
+ * Hands on what came while no page was listening. No requests to the ship.
+ * [whole]: that's all there was, so what we show is up to date. Else some
+ * was missed for good, and the ship has to be asked; [now] is where that
+ * asking starts from.
+ */
+export async function catchUp(): Promise<{ whole: boolean; now: FeedMark }> {
+  try {
+    const r = await Ship.missed(mark);
+    for (const f of r.facts) deliver(f.app, f.path, f.json);
+    if (Object.keys(r.activity).length)
+      deliver('activity', '/v4', JSON.stringify({ activity: r.activity }));
+    const now = { since: r.since, n: Math.max(r.n, mark.n) };
+    if (r.whole) mark = now;
+    return { whole: r.whole, now };
+  } catch {
+    return { whole: false, now: { since: 0, n: 0 } };
+  }
+}
+
 /** Listens to a subscription on our ship; returns a function to stop. */
 export function watch(app: string, path: string, fn: FactFn): () => void {
   const key = `${app} ${path}`;
   if (!listening) {
     listening = true;
     Ship.addListener('fact', (e) => {
-      const set = handlers.get(`${e.app} ${e.path}`);
-      if (!set) return;
-      let json: any;
-      try {
-        json = JSON.parse(e.json);
-      } catch {
-        return;
-      }
-      set.forEach((f) => f(json));
+      deliver(e.app, e.path, e.json);
+      if (e.n && e.n > mark.n) mark = { ...mark, n: e.n };
     });
   }
   let set = handlers.get(key);
@@ -317,4 +331,19 @@ export function watch(app: string, path: string, fn: FactFn): () => void {
   return () => {
     set!.delete(fn);
   };
+}
+
+/** The first thing a subscription says, then no more of it. Null after [ms] without an answer. */
+export function once(app: string, path: string, ms: number): Promise<any> {
+  return new Promise((resolve) => {
+    const done = (v: any) => {
+      clearTimeout(t);
+      stop();
+      handlers.delete(`${app} ${path}`);
+      Ship.unsubscribe({ app, path }).catch(() => undefined);
+      resolve(v);
+    };
+    const t = setTimeout(() => done(null), ms);
+    const stop = watch(app, path, done);
+  });
 }

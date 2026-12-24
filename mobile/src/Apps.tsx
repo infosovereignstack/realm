@@ -1,4 +1,3 @@
-import { useSyncing } from './useSyncing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { Contact } from './data';
@@ -8,13 +7,14 @@ import { type Mode, ModeSwitch } from './ModeSwitch';
 import type { ShipApp } from './shipApps';
 import { type PhoneApp, Ship } from './ship';
 import { type RealmAppId, TILES } from './grub/ui';
+import { GetKinoRow, KINO_DESK, KINO_TILE } from './kino';
 
-/** The top bar of Messages and Apps: you, the slider, the connection, settings. */
+/** The top bar of Messages and Apps: you, the slider, settings. */
 export function TopBar({
   mode,
   onMode,
   contacts,
-  status,
+  lost,
   onSettings,
   onProfile,
   onRooms,
@@ -22,23 +22,24 @@ export function TopBar({
   mode: Mode;
   onMode: (m: Mode) => void;
   contacts: Record<string, Contact>;
-  status: string;
+  /** out of touch with the ship: a small mark on the sigil */
+  lost: boolean;
   onSettings: () => void;
   onProfile: () => void;
   onRooms?: () => void;
 }) {
   const our = getOur();
   const [menu, setMenu] = useState(false);
-  const syncing = useSyncing();
   return (
     <header className="bar">
       <button
         className="sigil-btn"
-        aria-label="You"
+        aria-label={lost ? 'You (not connected to your ship)' : 'You'}
         aria-expanded={menu}
         onClick={() => setMenu((m) => !m)}
       >
         <Avatar ship={our} contact={contacts[our]} size={32} radius={6} />
+        {lost && <span className="lost-dot" />}
       </button>
       {menu && (
         <>
@@ -77,7 +78,6 @@ export function TopBar({
       )}
       <div className="bar-title">
         <ModeSwitch mode={mode} onChange={onMode} />
-        <span className={`dot ${status}${syncing ? ' syncing' : ''}`} title={syncing ? 'syncing' : status} />
       </div>
       <button className="icon-btn" aria-label="Settings" onClick={onSettings}>
         <Icon name="gear" size={22} />
@@ -119,6 +119,7 @@ export function Apps({
   loading,
   onOpen,
   onOpenRealm,
+  onGetKino,
   phoneApps,
   top,
 }: {
@@ -127,6 +128,8 @@ export function Apps({
   onOpen: (app: ShipApp) => void;
   /** Realm's own Mail, Calendar and Forum */
   onOpenRealm: (id: RealmAppId) => void;
+  /** Kino isn't on the ship yet */
+  onGetKino: () => void;
   /** Realm OS: the phone's own apps (null on an ordinary phone) */
   phoneApps?: PhoneApp[] | null;
   top: React.ReactNode;
@@ -135,6 +138,8 @@ export function Apps({
   const q = query.trim().toLowerCase();
   const shown = apps.filter((a) => a.title.toLowerCase().includes(q));
   const realm = (Object.keys(TILES) as RealmAppId[]).filter((id) => TILES[id].title.toLowerCase().includes(q));
+  const getKino =
+    !loading && !apps.some((a) => a.desk === KINO_DESK) && KINO_TILE.title.toLowerCase().includes(q);
   const phone = (phoneApps ?? []).filter((a) => a.label.toLowerCase().includes(q));
   const openPhone = (a: PhoneApp) =>
     Ship.openPhoneApp({ pkg: a.pkg, activity: a.activity }).catch(() => undefined);
@@ -175,7 +180,7 @@ export function Apps({
             <span className="spinner dark" />
           </div>
         )}
-        {realm.length > 0 && (
+        {(realm.length > 0 || getKino) && (
           <div>
             <div className="app-letter">Realm</div>
             {realm.map((id) => (
@@ -189,9 +194,10 @@ export function Apps({
                 </span>
               </button>
             ))}
+            {getKino && <GetKinoRow onClick={onGetKino} />}
           </div>
         )}
-        {!loading && !shown.length && !realm.length && !phone.length && (
+        {!loading && !shown.length && !realm.length && !getKino && !phone.length && (
           <div className="empty">
             {query ? 'No apps match' : 'No apps installed on your ship'}
           </div>

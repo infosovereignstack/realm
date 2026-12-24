@@ -53,6 +53,8 @@ class Updater {
     private static final String TAG_PREFIX = "android-v";
     private static final long EVERY_MS = BuildConfig.UPDATE_EVERY_MS; // 6 hours (tests: less)
     private static final int NOTE_ID = 7;
+    /** How long after Realm opens before it mentions an update (App.tsx waits as long). */
+    private static final long SETTLE_MS = 60_000;
 
     static class Release {
         String version;
@@ -345,6 +347,14 @@ class Updater {
                     return;
                 }
                 state = "idle";
+            }
+            // someone who just opened Realm came for something else: give them a minute
+            while (ShipService.appVisible && System.currentTimeMillis() - ShipService.visibleSince < SETTLE_MS) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
             }
             notifyAvailable(ctx, r.version);
         } catch (Exception e) {

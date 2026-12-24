@@ -13,7 +13,8 @@ import {
   editMsg,
   getOur,
 } from './data';
-import { Avatar, Fragments, Icon, fragmentsText, nameOf } from './components';
+import { Avatar, Fragments, Icon, fragmentsText, lineOf, nameOf } from './components';
+import { RefCards } from './RefCards';
 import { uploadFile } from './uploads';
 import { embedKind, youtubeOf } from './embeds';
 import { Thread } from './Thread';
@@ -187,6 +188,7 @@ export function Board({
             ) : (
               <Fragments fragments={open.fragments} contacts={contacts} onImage={setViewer} />
             )}
+            <RefCards refs={open.refs} />
           </div>
           <button className="comments-btn" onClick={() => setComments(true)}>
             <Icon name="thread" size={18} />
@@ -281,7 +283,7 @@ function GalleryCell({ m, onClick }: { m: Msg; onClick: () => void }) {
           <span className="ellipsis">{hostOf(link)}</span>
         </span>
       ) : (
-        <span className="cell-text">{fragmentsText(m.fragments)}</span>
+        <span className="cell-text">{lineOf(m)}</span>
       )}
       {m.title && <span className="cell-title ellipsis">{m.title}</span>}
     </button>

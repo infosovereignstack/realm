@@ -38,7 +38,7 @@ import java.util.concurrent.Executors;
 )
 public class ShipPlugin extends Plugin implements ShipClient.Listener {
     private ShipClient client;
-    private final ExecutorService io = Executors.newFixedThreadPool(4);
+    private final ExecutorService io = Executors.newFixedThreadPool(8);
     /** The page that's running, if any: the call's car and headset buttons reach it here. */
     private static volatile ShipPlugin live;
     private String launchChat;
@@ -252,6 +252,7 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
 
     @Override
     protected void handleOnResume() {
+        if (!ShipService.appVisible) ShipService.visibleSince = System.currentTimeMillis();
         ShipService.appVisible = true;
         // the system may have let the service go while we were away
         if (client != null && client.isLoggedIn()) ShipService.start(getContext());
@@ -682,6 +683,18 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         call.resolve();
     }
 
+    @PluginMethod
+    public void dialTone(PluginCall call) {
+        Calls.dialTone(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false)));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void chime(PluginCall call) {
+        Calls.chime(getContext(), Boolean.TRUE.equals(call.getBoolean("joined", true)));
+        call.resolve();
+    }
+
     private static boolean pageAlive() {
         ShipPlugin p = live;
         return p != null && p.getActivity() != null && !p.getActivity().isDestroyed();
@@ -840,6 +853,8 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
     @Override
     protected void handleOnDestroy() {
         if (appView != null) appView.close();
+        // the page placed the call: without it there's no call to wait for
+        if (live == this) Calls.dialTone(getContext(), false);
         if (live == this) live = null;
         client.removeListener(this);
         io.shutdown();
@@ -849,7 +864,13 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
 
     @Override
     public void onFact(String app, String path, JSONObject json) {
+        onFact(app, path, json, 0);
+    }
+
+    @Override
+    public void onFact(String app, String path, JSONObject json, long n) {
         JSObject o = new JSObject();
+        if (n > 0) o.put("n", n);
         o.put("app", app);
         o.put("path", path);
         o.put("json", json.toString());
@@ -861,6 +882,20 @@ public class ShipPlugin extends Plugin implements ShipClient.Listener {
         JSObject o = new JSObject();
         o.put("status", status);
         notifyListeners("status", o, true);
+    }
+
+    /** What came from the ship since the page last looked ({since, n}), without asking the ship (Feed). */
+    @PluginMethod
+    public void missed(PluginCall call) {
+        long since = call.getLong("since", 0L);
+        long n = call.getLong("n", 0L);
+        io.execute(() -> {
+            try {
+                call.resolve(JSObject.fromJSONObject(client.feed.after(since, n)));
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
     }
 
     @PluginMethod

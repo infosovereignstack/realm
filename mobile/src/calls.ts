@@ -83,7 +83,20 @@ let theirs: MediaStream | null = null; // their video track, alone
 let theirsAnnounced = true; // the desktop says when its camera is off (kind 6)
 let audioRoute = { route: 'earpiece', bluetooth: false };
 
-const emit = () => listeners.forEach((f) => f(state));
+const emit = () => {
+  dialTone();
+  listeners.forEach((f) => f(state));
+};
+
+let placed = ''; // the call Android has taken on, so its sound goes the call's way
+let toneOn = false;
+/** Heard while a call we placed rings: until they answer, decline, or we give up. */
+function dialTone() {
+  const on = !!state && state.dir === 'out' && state.phase === 'ringing' && placed === state.id;
+  if (on === toneOn) return;
+  toneOn = on;
+  Ship.dialTone({ on }).catch(() => undefined);
+}
 const fresh = (id: string, peer: string, dir: 'out' | 'in'): CallState => ({
   id,
   peer,
@@ -275,6 +288,9 @@ export async function startCall(peer: string) {
   // we answer
   Ship.inCall({ peer, id, out: true }).catch(() => undefined);
   await sleep(300);
+  if (state?.id !== id) return;
+  placed = id;
+  dialTone();
   try {
     local = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {

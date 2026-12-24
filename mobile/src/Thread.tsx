@@ -18,6 +18,7 @@ import {
   nameOf,
   timeLabel,
 } from './components';
+import { RefCards } from './RefCards';
 import { Mentions, pickMention } from './Mentions';
 import { onBack as onBackKey } from './back';
 
@@ -139,6 +140,7 @@ export function Thread({
         {top && m.image && (
           <img className="thread-image" src={m.image} alt="" onClick={() => setViewer(m.image!)} />
         )}
+        <RefCards refs={m.refs} />
         <Fragments fragments={m.fragments} contacts={contacts} onImage={setViewer} />
         {m.failed && <div className="msg-failed">⚠ {m.failed}</div>}
       </div>

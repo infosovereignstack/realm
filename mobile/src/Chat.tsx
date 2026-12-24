@@ -17,6 +17,8 @@ import {
 import { type SharedItems, Ship } from './ship';
 import { onBack as onBackKey } from './back';
 import { Thread } from './Thread';
+import { RefCards } from './RefCards';
+import { withoutAnswered } from './refs';
 import { Mentions, pickMention } from './Mentions';
 import { ConvoAvatar, titleOf } from './Inbox';
 import {
@@ -437,6 +439,9 @@ export function Chat({
     );
   };
 
+  /** a DM's or group DM's older message: only here, so there's nowhere to fetch it from */
+  const inChat = (m: Msg) => (m.cite?.nest ?? '').split('/').length !== 3;
+
   return (
     <div className="screen window">
       <header className="bar">
@@ -577,7 +582,7 @@ export function Chat({
                       setMenu(m);
                     }}
                   >
-                    {m.cite && (
+                    {m.cite && (cited || inChat(m)) && (
                       <div className="cite">
                         {cited ? (
                           <>
@@ -589,6 +594,7 @@ export function Chat({
                         )}
                       </div>
                     )}
+                    <RefCards refs={m.cite && (cited || inChat(m)) ? withoutAnswered(m.refs) : m.refs} />
                     <Fragments
                       fragments={m.fragments}
                       contacts={contacts}

@@ -1,7 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import sigil from '@urbit/sigil-js';
 
-import { type Contact, type Fragment, splitLinks } from './data';
+import { type Contact, type Fragment, type Msg, splitLinks } from './data';
+import { refsText } from './refs';
 import { Embed, embedKind } from './embeds';
 import { linkPrefs } from './prefs';
 
@@ -145,6 +146,9 @@ export function fragmentsText(fragments: Fragment[]): string {
     .join('')
     .trim();
 }
+
+/** A message as one line for a list: its words, or what it shares. */
+export const lineOf = (m: Msg) => fragmentsText(m.fragments) || refsText(m.refs);
 
 export function timeLabel(ms: number) {
   if (!ms) return '';

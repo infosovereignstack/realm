@@ -55,6 +55,8 @@ public class ShipService extends Service implements ShipClient.Listener {
     /** The chat the app shows right now, if it is on screen (no notifications for it). */
     static volatile String openChat = null;
     static volatile boolean appVisible = false;
+    /** since when, for what should wait until the user has had a moment (Updater) */
+    static volatile long visibleSince = 0;
     /** The ship we're on a call with, if any: the service then also holds the microphone. */
     static volatile String inCallWith = null;
     private static volatile ShipService instance;
@@ -187,8 +189,19 @@ public class ShipService extends Service implements ShipClient.Listener {
         if (netCallback == null) {
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
             netCallback = new ConnectivityManager.NetworkCallback() {
+                private boolean first = true;
+
+                @Override
+                public void onLost(Network network) {
+                    // find out now, not when the read times out
+                    client.wake(true);
+                }
+
                 @Override
                 public void onAvailable(Network network) {
+                    // (the first is the network we're on, as we start listening)
+                    if (!first) client.wake(true);
+                    first = false;
                     // back online: try right away
                     backoffMs = 2000;
                     nextTry = 0;
@@ -201,6 +214,12 @@ public class ShipService extends Service implements ShipClient.Listener {
                 Log.w(TAG, "network callback", e);
             }
             exec.scheduleWithFixedDelay(this::tick, 0, 15, TimeUnit.SECONDS);
+        } else if (appVisible) {
+            // Realm was opened: whatever the wait was, look now
+            client.wake(false);
+            backoffMs = 2000;
+            nextTry = 0;
+            exec.execute(this::tick);
         }
         return START_STICKY;
     }
@@ -213,7 +232,15 @@ public class ShipService extends Service implements ShipClient.Listener {
                 return;
             }
             client.subscribe("activity", "/v4/notifications");
+            // what the page shows, followed here too: it's there when Realm opens (Feed),
+            // and a chat read on another device takes its notification with it
+            client.subscribe("activity", "/v4");
+            client.subscribe("chat", "/v4");
+            client.subscribe("channels", "/v4");
             checkReach();
+            // connected first: names, mail and updates can wait for that
+            connect();
+            clearReadElsewhere();
             if (System.currentTimeMillis() - mailCheckedAt > 30 * 60 * 1000) startMail();
             if (System.currentTimeMillis() - namesAt > 30 * 60 * 1000) {
                 refreshNames();
@@ -221,20 +248,71 @@ public class ShipService extends Service implements ShipClient.Listener {
                 // updates: looks every 6 hours (Updater), off this thread: a download takes a while
                 new Thread(() -> Updater.maybeUpdate(getApplicationContext()), "realm-update").start();
             }
-            if (client.isRunning()) {
-                backoffMs = 2000;
-                return;
-            }
-            if (System.currentTimeMillis() < nextTry) return;
-            try {
-                client.ensureChannel();
-            } catch (Exception e) {
-                Log.w(TAG, "connect failed", e);
-                nextTry = System.currentTimeMillis() + backoffMs;
-                backoffMs = Math.min(backoffMs * 2, 5 * 60 * 1000);
-            }
         } catch (Exception e) {
             Log.w(TAG, "tick", e);
+        }
+    }
+
+    private void connect() {
+        if (client.isRunning()) {
+            backoffMs = 2000;
+            return;
+        }
+        if (System.currentTimeMillis() < nextTry) return;
+        try {
+            client.ensureChannel();
+        } catch (Exception e) {
+            Log.w(TAG, "connect failed", e);
+            nextTry = System.currentTimeMillis() + backoffMs;
+            backoffMs = Math.min(backoffMs * 2, 5 * 60 * 1000);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // read on another device (Tlon's web page, Realm's desktop): its notification goes
+
+    /** A notification's tag (Realm's path for the chat) as %activity names the chat. */
+    static String sourceOf(String tag) {
+        if (tag == null) return null;
+        if (tag.startsWith("/dm/")) return "ship/" + tag.substring(4);
+        if (tag.startsWith("/club/")) return "club/" + tag.substring(6);
+        int at = tag.indexOf("/chats/");
+        if (tag.startsWith("/spaces/") && at > 0) return "channel/" + tag.substring(at + 7);
+        return null;
+    }
+
+    /** Takes down the notifications of chats these summaries have as read. */
+    private void clearRead(JSONObject sums) {
+        if (sums == null) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        try {
+            for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) {
+                String source = sourceOf(n.getTag());
+                JSONObject sum = source == null ? null : sums.optJSONObject(source);
+                if (sum != null && sum.optInt("notify-count", sum.optInt("count", 1)) == 0) nm.cancel(n.getTag(), n.getId());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "clear read", e);
+        }
+    }
+
+    private long readChecked = 0;
+
+    /** After a break in the connection, chats may have been read meanwhile: ask once. */
+    private void clearReadElsewhere() {
+        long since = client.feed.since();
+        if (since == readChecked || !client.isRunning()) return;
+        boolean any = false;
+        for (android.service.notification.StatusBarNotification n : getSystemService(NotificationManager.class).getActiveNotifications())
+            any |= sourceOf(n.getTag()) != null;
+        try {
+            if (any) {
+                String all = client.scry("activity", "/v4/activity");
+                if (all != null) clearRead(new JSONObject(all));
+            }
+            readChecked = since;
+        } catch (Exception e) {
+            Log.w(TAG, "read elsewhere", e);
         }
     }
 
@@ -443,7 +521,12 @@ public class ShipService extends Service implements ShipClient.Listener {
             Calls.onFact(this, json, this::name);
             return;
         }
-        if (!"activity".equals(app) || !"/v4/notifications".equals(path)) return;
+        if (!"activity".equals(app)) return;
+        if ("/v4".equals(path)) {
+            clearRead(json.optJSONObject("activity"));
+            return;
+        }
+        if (!"/v4/notifications".equals(path)) return;
         try {
             JSONObject event = json.optJSONObject("event");
             if (event == null || !event.optBoolean("notified", true)) return;
@@ -714,7 +797,14 @@ public class ShipService extends Service implements ShipClient.Listener {
             }
         }
         String s = out.toString().trim();
-        return s.isEmpty() ? "New message" : s;
+        if (!s.isEmpty()) return s;
+        for (int i = 0; i < story.length(); i++) {
+            JSONObject verse = story.optJSONObject(i);
+            JSONObject block = verse == null ? null : verse.optJSONObject("block");
+            JSONObject cite = block == null ? null : block.optJSONObject("cite");
+            if (cite != null) return cite.has("group") ? "Shared a group" : cite.has("desk") ? "Shared an app" : "Shared a post";
+        }
+        return "New message";
     }
 
     private static void inlines(JSONArray arr, StringBuilder out) {

@@ -8,7 +8,7 @@ import { type GrubApp, useAppStatus } from './grub';
 import './grub.css';
 
 /** Realm's own apps on Grubbery, listed first in Apps. */
-export type RealmAppId = 'mail' | 'calendar' | 'forum' | 'theater';
+export type RealmAppId = 'mail' | 'calendar' | 'forum';
 
 const svg = (body: string) =>
   `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -53,18 +53,6 @@ export const TILES: Record<RealmAppId, { title: string; color: string; image: st
 <path d="M88 50 H90 C94.4 50 98 53.6 98 58 V80 C98 84.4 94.4 88 90 88 H88 V98 L76 88 H54 C49.6 88 46 84.4 46 80 V78 H74 C81.7 78 88 71.7 88 64 Z" fill="#c4b5fd"/>
 <rect x="34" y="40" width="36" height="6" rx="3" fill="#fff"/>
 <rect x="34" y="53" width="24" height="6" rx="3" fill="#fff"/>`),
-  },
-  // on %trunk, not Grubbery: never behind the Gate
-  theater: {
-    title: 'Theater',
-    color: '#e3e5ec',
-    grub: null,
-    grubName: '',
-    blurb: 'Watch a video together',
-    image: svg(`<rect width="120" height="120" fill="#e3e5ec"/>
-<rect x="18" y="30" width="84" height="54" rx="8" fill="#2b2f3a"/>
-<path d="M52 45 L74 57 L52 69 Z" fill="#fff"/>
-<rect x="44" y="90" width="32" height="6" rx="3" fill="#2b2f3a"/>`),
   },
 };
 

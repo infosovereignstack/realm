@@ -1,5 +1,5 @@
 import type { Contact, Convo, Msg } from './data';
-import { Ship } from './ship';
+import { type FeedMark, Ship, feedMark } from './ship';
 
 /**
  * What Realm last saw, kept on the phone so it opens with the inbox and
@@ -11,6 +11,9 @@ type Inbox = {
   convos: Convo[];
   previews: Record<string, string>;
   contacts: Record<string, Contact>;
+  /** how far in what the service hears this goes (ship.ts), and when the ship was last asked for all of it */
+  mark?: FeedMark;
+  fullAt?: number;
 };
 
 const inboxKey = (ship: string) => `inbox-${ship}`;
@@ -50,11 +53,13 @@ export function saveInbox(ship: string, inbox: Inbox) {
     }
     const contacts: Record<string, Contact> = {};
     for (const s of wanted) if (inbox.contacts[s]) contacts[s] = inbox.contacts[s];
-    write(inboxKey(ship), { ...inbox, contacts });
+    // a few events back: the messages are written a little after this
+    const { since, n } = feedMark();
+    write(inboxKey(ship), { ...inbox, contacts, mark: { since, n: Math.max(0, n - 50) } });
   }, 1000);
 }
 
-type Chats = { order: string[]; msgs: Record<string, Msg[]> };
+type Chats = { order: string[]; msgs: Record<string, Msg[]>; fresh?: string[] };
 
 /** the messages part, read once and kept in memory */
 let chats: Chats | null = null;
@@ -83,19 +88,23 @@ export function cachedMsgsNow(ship: string, path: string): Msg[] | null {
 /**
  * Chats whose cached messages came from the ship this session and have had
  * every live message added since: they open without asking the ship for
- * everything again. A lost connection (or Realm in the background) may have
- * missed some, so then none are.
+ * everything again. If events were missed (ship.ts's catchUp), none are.
  */
 const fresh = new Set<string>();
 export const isFresh = (path: string) => fresh.has(path);
 export const markFresh = (path: string) => fresh.add(path);
+/** Nothing was missed since the last page: its chats are as good as they were. */
+export async function keepFresh(ship: string) {
+  for (const p of (await loadChats(ship)).fresh ?? []) fresh.add(p);
+}
+const withFresh = (all: Chats): Chats => ({ ...all, fresh: [...fresh].filter((p) => all.msgs[p]) });
 export const markStale = (path?: string) => (path ? fresh.delete(path) : fresh.clear());
 
 let liveTimer: any = null;
 function writeSoon(ship: string) {
   clearTimeout(liveTimer);
   liveTimer = setTimeout(() => {
-    if (chats && chatsOf === ship) write(msgsKey(ship), chats);
+    if (chats && chatsOf === ship) write(msgsKey(ship), withFresh(chats));
   }, 2000);
 }
 
@@ -154,7 +163,7 @@ export function saveMsgs(ship: string, path: string, list: Msg[]) {
     all.msgs[path] = keep;
     for (const p of all.order.slice(KEEP_CHATS)) delete all.msgs[p];
     all.order = all.order.slice(0, KEEP_CHATS);
-    write(msgsKey(ship), all);
+    write(msgsKey(ship), withFresh(all));
   }, 800);
 }
 

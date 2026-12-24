@@ -21,6 +21,7 @@ import {
   undot,
   whomOfPath,
 } from './tlon/tlon';
+import { type Ref, refsOf, withoutAnswered } from './refs';
 import { poke, pokeTlon, scry } from './ship';
 
 export type Fragment = Record<string, any>;
@@ -55,6 +56,8 @@ export type Msg = {
   sent: number;
   fragments: Fragment[];
   cite: CiteRef | null;
+  /** groups, posts and apps it points to (the post it answers, if any, is first) */
+  refs?: Ref[];
   reacts: Record<string, string>;
   replies: number;
   /** a note's paragraphs (Tlon's verses), each its own block */
@@ -297,6 +300,37 @@ export const loadActivity = () =>
 
 const historyVersion = new Map<string, string>();
 
+/**
+ * Every conversation's newest message, by path, in two requests: one per
+ * agent. Null when the ship's Tlon is too old for it.
+ */
+export async function loadHeads(convos: Convo[]): Promise<Map<string, Msg> | null> {
+  const first = async (app: string) => {
+    for (const v of ['v4', 'v3', 'v2']) {
+      const h = await scry<any[]>(app, `/${v}/heads`);
+      if (Array.isArray(h)) return h;
+    }
+    return null;
+  };
+  const [chat, channels] = await Promise.all([first('chat'), first('channels')]);
+  if (!chat && !channels) return null;
+  const nests = new Map(
+    convos.flatMap((c) => (c.whom.kind === 'channel' ? [[c.whom.nest, c.path] as const] : []))
+  );
+  const out = new Map<string, Msg>();
+  for (const h of [...(chat ?? []), ...(channels ?? [])]) {
+    const path =
+      typeof h?.whom === 'string'
+        ? h.whom.startsWith('0v')
+          ? clubPath(h.whom)
+          : dmPath(h.whom)
+        : nests.get(h?.nest);
+    const m = path && h.latest ? toMsg(h.latest) : null;
+    if (path && m) out.set(path, m);
+  }
+  return out;
+}
+
 /** One page of a conversation, oldest first, and where the page begins. */
 export type Page = {
   msgs: Msg[];
@@ -383,6 +417,11 @@ export function mergeNewest(list: Msg[], fresh: Msg[]) {
   return [...keep, ...fresh].sort((a, b) => a.sent - b.sent);
 }
 
+const refsIn = (story: any) => {
+  const r = refsOf(story);
+  return r.length ? r : undefined;
+};
+
 const authorOf = (a: any): string =>
   sig(typeof a === 'string' ? a : a?.ship ?? '');
 
@@ -406,6 +445,7 @@ export function toMsg(post: any, key?: string): Msg | null {
     sent: Number(e.sent ?? 0),
     fragments,
     cite,
+    refs: refsIn(e.content),
     reacts,
     replies:
       Object.keys(seal.replies ?? {}).length ||
@@ -450,6 +490,7 @@ export function toReply(r: any, parent: string): Msg | null {
     sent: Number(memo.sent ?? 0),
     fragments,
     cite,
+    refs: refsIn(memo.content),
     reacts,
     replies: 0,
     edited: !!(r.revision && r.revision !== '0'),
@@ -748,7 +789,11 @@ export async function editMsg(
   const story =
     kind === '/diary'
       ? paragraphs(text)
-      : fragmentsToStory(linesToFragments(text) as any, cite);
+      : [
+          // the groups and posts it shared stay
+          ...(withoutAnswered(msg.refs) ?? []).map((r) => ({ block: { cite: r.cite } })),
+          ...fragmentsToStory(linesToFragments(text) as any, cite),
+        ];
   const title = opts?.title ?? msg.title;
   const image = opts?.image ?? msg.image;
   const post = {
@@ -1075,6 +1120,9 @@ export const joinGroup = (flag: string) =>
 
 export const declineInvite = (flag: string) =>
   poke('groups', 'invite-decline', flag);
+
+/** Asks a private group's admins to let us in. */
+export const askToJoin = (flag: string) => poke('groups', 'group-knock', flag);
 
 export const leaveGroup = (flag: string) => poke('groups', 'group-leave', flag);
 

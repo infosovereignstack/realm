@@ -1,4 +1,3 @@
-import { useSyncing } from './useSyncing';
 import { useEffect, useState } from 'react';
 
 import {
@@ -15,7 +14,7 @@ import { Avatar, Icon } from './components';
 /** What notifications need, the connection, and logging out. */
 export function Settings({
   contacts,
-  status,
+  lost,
   url,
   onClose,
   onLoggedOut,
@@ -23,7 +22,7 @@ export function Settings({
   onComplaint,
 }: {
   contacts: Record<string, Contact>;
-  status: string;
+  lost: boolean;
   url: string | null;
   onClose: () => void;
   onLoggedOut: () => void;
@@ -32,7 +31,6 @@ export function Settings({
 }) {
   const our = getOur();
   const [state, setState] = useState<NotificationState | null>(null);
-  const syncing = useSyncing();
   const [theme, pickTheme] = useState<Theme>(getTheme());
 
   const refresh = () =>
@@ -66,9 +64,7 @@ export function Settings({
             <div className="me-name">{contacts[our]?.nickname || our}</div>
             {contacts[our]?.nickname && <div className="me-sub">{our}</div>}
             <div className="me-sub">{url}</div>
-            <div className="me-sub">
-              <span className={`dot ${status}${syncing ? ' syncing' : ''}`} /> {statusText(status)}
-            </div>
+            {lost && <div className="me-sub">Can’t reach your ship right now</div>}
           </div>
         </div>
 
@@ -144,6 +140,10 @@ export function Settings({
           Log out
         </button>
         <div className="version">Realm for Android {__APP_VERSION__}</div>
+        <div className="version">
+          Call tones from Talon (github.com/nisfeb/talon), PolyForm Noncommercial License 1.0.0:
+          polyformproject.org/licenses/noncommercial/1.0.0
+        </div>
         <button className="link-btn" onClick={onComplaint}>
           Submit a complaint
         </button>
@@ -409,10 +409,3 @@ function Step({
     </div>
   );
 }
-
-const statusText = (s: string) =>
-  s === 'connected'
-    ? 'Connected'
-    : s === 'connecting'
-    ? 'Connecting…'
-    : 'Not connected';

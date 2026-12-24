@@ -40,6 +40,11 @@ public class ShipClient {
         /** A fact on one of our subscriptions. */
         void onFact(String app, String path, JSONObject json);
 
+        /** A fact the {@link Feed} keeps, with its number there (0 for the rest). */
+        default void onFact(String app, String path, JSONObject json, long n) {
+            onFact(app, path, json);
+        }
+
         /** connected, connecting, offline or logged-out */
         void onStatus(String status);
     }
@@ -64,6 +69,14 @@ public class ShipClient {
     private final Map<String, Integer> subs = new ConcurrentHashMap<>();
     private final Map<Integer, String> subKeys = new ConcurrentHashMap<>();
     private final Map<Integer, CompletableFuture<Void>> pokes = new ConcurrentHashMap<>();
+    /** the open event stream, to cut it when it has gone quiet, and when it last said anything */
+    private volatile HttpURLConnection stream;
+    private volatile long lastHeard = 0;
+    /** The ship drops a channel nobody has read for 12 hours; well before that, it's still ours. */
+    private static final long CHANNEL_KEPT_MS = 6 * 60 * 60 * 1000L;
+    /** Eyre sends a heartbeat every 20 s: past this, a sleeping phone's connection is likely dead. */
+    private static final long QUIET_MS = 25_000;
+    final Feed feed = new Feed();
 
     public static synchronized ShipClient get(Context ctx) {
         if (instance == null) instance = new ShipClient(ctx.getApplicationContext());
@@ -112,6 +125,7 @@ public class ShipClient {
         stop();
         subs.clear();
         subKeys.clear();
+        feed.restart();
         url = null;
         ship = null;
         cookie = null;
@@ -377,6 +391,9 @@ public class ShipClient {
         String key = app + " " + path;
         if (subs.containsKey(key)) return;
         subs.put(key, 0);
+        // heard only from now on
+        String[] kp = key.split(" ", 2);
+        if (Feed.keeps(kp[0], kp[1])) feed.restart();
         // without a channel, the next ensureChannel subscribes it
         if (isRunning()) sendSubscribe(key);
     }
@@ -411,15 +428,40 @@ public class ShipClient {
         put(new JSONArray().put(a));
     }
 
-    /** Opens the channel and its event stream, if they aren't open. */
+    /**
+     * Opens the channel and its event stream, if they aren't open. A channel
+     * we lost touch with is taken up where it was, if the ship still has it:
+     * it kept everything that happened meanwhile. Otherwise a new one is made.
+     */
     public synchronized void ensureChannel() throws Exception {
-        if (running && reader != null && reader.isAlive()) return;
+        if (isRunning()) return;
         if (!isLoggedIn()) throw new Exception("logged-out");
         setStatus("connecting");
         if (cookie == null) relogin();
+        if (channelId != null && System.currentTimeMillis() - lastHeard < CHANNEL_KEPT_MS) {
+            HttpURLConnection c = openEvents(channelId);
+            int st = c.getResponseCode();
+            if (st == 401 || st == 403) {
+                c.disconnect();
+                relogin();
+                c = openEvents(channelId);
+                st = c.getResponseCode();
+            }
+            if (st == 200) {
+                read(channelId, c);
+                // asked for while we were out of touch
+                for (Map.Entry<String, Integer> e : new ArrayList<>(subs.entrySet()))
+                    if (e.getValue() == 0) sendSubscribe(e.getKey());
+                return;
+            }
+            c.disconnect();
+            // busy, or a proxy in front of it down: the channel may well be there still
+            if (st >= 500) throw new IOException("channel GET " + st);
+        }
         channelId = "realm-mobile-" + System.currentTimeMillis() + "-" + Math.round(Math.random() * 1e6);
         lastEventId = 0;
         lastAcked = 0;
+        lastHeard = 0;
         subKeys.clear();
         // eyre makes the channel on its first PUT: our subscriptions, or with
         // none yet an ack (a |hi would print in the ship's dojo each reconnect)
@@ -444,12 +486,54 @@ public class ShipClient {
             ack.put("event-id", 0);
             first.put(ack);
         }
-        put(first);
+        // whatever happened between the old channel and this one, we didn't hear
+        feed.restart();
+        try {
+            put(first);
+        } catch (Exception e) {
+            channelId = null; // it may or may not be there: next time, another
+            throw e;
+        }
+        read(channelId, null);
+    }
+
+    /** The channel's event stream, from after the last event we have. */
+    private HttpURLConnection openEvents(String chan) throws IOException {
+        HttpURLConnection c = open("GET", "/~/channel/" + chan);
+        c.setRequestProperty("Accept", "text/event-stream");
+        if (lastEventId > 0) c.setRequestProperty("Last-Event-ID", Integer.toString(lastEventId));
+        // eyre sends a heartbeat every 20 s: silence means the link is dead
+        c.setReadTimeout(90000);
+        return c;
+    }
+
+    private void read(String chan, HttpURLConnection opened) {
         running = true;
-        final String chan = channelId;
-        reader = new Thread(() -> readStream(chan), "realm-channel");
+        reader = new Thread(() -> readStream(chan, opened), "realm-channel");
         reader.start();
     }
+
+    /**
+     * Realm came on screen: if the stream has been quiet for longer than a
+     * heartbeat, the phone slept through its end. Don't wait to find out;
+     * take it up again now. [moved]: the phone changed networks, so it's dead anyway.
+     */
+    public void wake(boolean moved) {
+        HttpURLConnection c = stream;
+        Thread r = reader;
+        if (!isRunning()) return;
+        if (c == null) {
+            // between two tries: no more waiting
+            r.interrupt();
+        } else if (moved || System.currentTimeMillis() - lastHeard > QUIET_MS) {
+            Log.i(TAG, moved ? "network changed, resuming" : "stream quiet, resuming now");
+            hurry = true;
+            new Thread(c::disconnect, "realm-wake").start();
+        }
+    }
+
+    /** the next try comes at once */
+    private volatile boolean hurry = false;
 
     /** Closes the channel (the service reconnects when it wants to). */
     public synchronized void stop() {
@@ -480,23 +564,36 @@ public class ShipClient {
      * Reads the channel's events. When the stream breaks (a proxy in front of
      * the ship, a flaky network), it comes back to the same channel with
      * Last-Event-ID: eyre keeps the subscriptions and sends again whatever we
-     * missed, so no signal or message falls into the gap. Only after several
-     * failed tries does it give up and let the service make a new channel.
+     * missed, so no signal or message falls into the gap. After several failed
+     * tries it gives up, and the service tries the same channel again later.
      */
-    private void readStream(String chan) {
+    private void readStream(String chan, HttpURLConnection opened) {
         int failures = 0;
+        HttpURLConnection next = opened;
         try {
             while (running && chan.equals(channelId)) {
                 boolean heard = false;
                 HttpURLConnection c = null;
                 try {
-                    c = open("GET", "/~/channel/" + chan);
-                    c.setRequestProperty("Accept", "text/event-stream");
-                    if (lastEventId > 0) c.setRequestProperty("Last-Event-ID", Integer.toString(lastEventId));
-                    // eyre sends a heartbeat every 20 s: silence means the link is dead
-                    c.setReadTimeout(90000);
+                    c = next != null ? next : openEvents(chan);
+                    next = null;
                     int st = c.getResponseCode();
+                    if (st == 401 || st == 403) {
+                        // the login ran out: a new one, and the same channel
+                        c.disconnect();
+                        relogin();
+                        c = openEvents(chan);
+                        st = c.getResponseCode();
+                    }
+                    if (st >= 400 && st < 500) {
+                        // the ship has let this channel go: a new one, at once
+                        Log.w(TAG, "channel gone: " + st);
+                        lastHeard = 0;
+                        break;
+                    }
                     if (st != 200) throw new IOException("channel GET " + st);
+                    lastHeard = System.currentTimeMillis();
+                    stream = c;
                     setStatus("connected");
                     BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
                     StringBuilder data = new StringBuilder();
@@ -504,6 +601,7 @@ public class ShipClient {
                     String line;
                     while (running && chan.equals(channelId) && (line = in.readLine()) != null) {
                         heard = true;
+                        lastHeard = System.currentTimeMillis();
                         if (line.startsWith("id:")) {
                             eventId = Integer.parseInt(line.substring(3).trim());
                         } else if (line.startsWith("data:")) {
@@ -513,19 +611,25 @@ public class ShipClient {
                             data.setLength(0);
                         }
                     }
-                    if (running && chan.equals(channelId)) Log.w(TAG, "channel stream closed, resuming");
+                    if (running && chan.equals(channelId)) Log.i(TAG, "channel stream closed, resuming");
                 } catch (Exception e) {
-                    if (running) Log.w(TAG, "channel stream ended, resuming", e);
+                    if (running) Log.i(TAG, "channel stream ended, resuming: " + e.getMessage());
                 } finally {
+                    stream = null;
                     if (c != null) c.disconnect();
                 }
                 if (!running || !chan.equals(channelId)) break;
                 failures = heard ? 1 : failures + 1;
                 if (failures > 4) break;
+                if (hurry) {
+                    hurry = false;
+                    continue;
+                }
                 try {
                     Thread.sleep(1000L * failures);
                 } catch (InterruptedException ie) {
-                    break;
+                    // told to stop, or to hurry (wake)
+                    if (!running) break;
                 }
             }
         } finally {
@@ -581,13 +685,16 @@ public class ShipClient {
                     String[] parts = key.split(" ", 2);
                     Object json = ev.opt("json");
                     JSONObject wrapped = json instanceof JSONObject ? (JSONObject) json : new JSONObject().put("value", json);
-                    for (Listener l : listeners) l.onFact(parts[0], parts[1], wrapped);
+                    long n = Feed.keeps(parts[0], parts[1]) ? feed.add(parts[0], parts[1], wrapped) : 0;
+                    for (Listener l : listeners) l.onFact(parts[0], parts[1], wrapped, n);
                     break;
                 }
                 case "quit": {
                     // the agent kicked us: subscribe again
                     String key = subKeys.remove(id);
                     if (key != null && subs.containsKey(key)) {
+                        String[] kp = key.split(" ", 2);
+                        if (Feed.keeps(kp[0], kp[1])) feed.restart();
                         new Thread(() -> {
                             try {
                                 sendSubscribe(key);

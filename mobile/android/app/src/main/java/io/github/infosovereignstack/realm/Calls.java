@@ -288,6 +288,51 @@ class Calls {
         }
     }
 
+    private static android.media.MediaPlayer dial;
+
+    /**
+     * What we hear while a call we placed rings at the other end
+     * (res/raw/dial.wav: tones/make.py), wherever the call's sound goes.
+     */
+    static synchronized void dialTone(Context ctx, boolean on) {
+        if (dial != null) {
+            if (on) return;
+            try {
+                dial.stop();
+            } catch (Exception ignored) {
+            }
+            dial.release();
+            dial = null;
+        }
+        if (on) dial = play(ctx, R.raw.dial, true);
+    }
+
+    /** Someone came into the room we're in, or left it. */
+    static void chime(Context ctx, boolean joined) {
+        play(ctx, joined ? R.raw.joined : R.raw.left, false);
+    }
+
+    /** Part of the call: goes where its sound goes, and a silenced ringer doesn't silence it. */
+    private static android.media.MediaPlayer play(Context ctx, int sound, boolean loop) {
+        android.media.MediaPlayer p = new android.media.MediaPlayer();
+        try (android.content.res.AssetFileDescriptor f = ctx.getResources().openRawResourceFd(sound)) {
+            p.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            p.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
+            p.setLooping(loop);
+            p.setOnCompletionListener(android.media.MediaPlayer::release);
+            p.prepare();
+            p.start();
+            return p;
+        } catch (Exception e) {
+            Log.w(TAG, "tone", e);
+            p.release();
+            return null;
+        }
+    }
+
     /** Loudspeaker or earpiece (a headset, when one is in, wins either way). */
     static void speaker(Context ctx, boolean on) {
         if (CallService.route(on)) return; // Android holds the call: ask it

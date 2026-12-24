@@ -99,8 +99,11 @@ class AppView {
         ViewGroup parent = (ViewGroup) web.getParent();
         if (parent != null) parent.removeView(web);
         web.stopLoading();
-        web.destroy();
+        // leaving the page first lets it say goodbye (Kino tells everyone it closed)
+        final WebView old = web;
         web = null;
+        old.loadUrl("about:blank");
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(old::destroy, 800);
     }
 
     /** Back within the app; false when it has nowhere to go back to. */
@@ -136,6 +139,8 @@ class AppView {
     private class Client extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            // a frame within the page (YouTube's player, say) is the page's business
+            if (!req.isForMainFrame()) return false;
             Uri uri = req.getUrl();
             String scheme = uri.getScheme();
             if (("http".equals(scheme) || "https".equals(scheme)) && onShip(uri)) return false;

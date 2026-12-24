@@ -63,8 +63,8 @@ const ADMIN_MUTE_KIND = 'talon-adminmute';
 const FALLBACK_ICE: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
 const rooms = new Map<string, Room>();
-// a desktop Theater's line: how pals hear it's open, not a party line
-const THEATER_LINE = 'realm-theater';
+// a Kino's line (it was Realm's Theater): how pals hear it's open, not a party line
+const KINO_LINE = 'realm-theater';
 let state: RoomsState = {
   ready: false,
   canParty: false,
@@ -91,7 +91,26 @@ const sig = (s: string) => (s.startsWith('~') ? s : `~${s}`);
 const lineRid = (host: string, name: string) => `${host}/${name}`;
 const act = (json: unknown) => poke('trunk', 'trunk-action', json);
 
+/** who was in our room a moment ago, to chime when someone comes or goes */
+let heard: { rid: string; since: number; who: Set<string> } | null = null;
+function chimes() {
+  const rid = state.phase === 'in' ? state.current : null;
+  if (!rid) {
+    heard = null;
+    return;
+  }
+  const who = new Set((rooms.get(rid)?.present ?? []).filter((s) => s !== getOur()));
+  // those already there when we came in don't chime
+  if (heard?.rid === rid && Date.now() - heard.since > 3000) {
+    const came = [...who].some((s) => !heard!.who.has(s));
+    const went = [...heard.who].some((s) => !who.has(s));
+    if (came || went) Ship.chime({ joined: came }).catch(() => undefined);
+  }
+  heard = { rid, since: heard?.rid === rid ? heard.since : Date.now(), who };
+}
+
 function emit() {
+  chimes();
   state = {
     ...state,
     rooms: Array.from(rooms.values()).sort((a, b) => b.present.length - a.present.length || a.title.localeCompare(b.title)),
@@ -203,9 +222,9 @@ export async function initRooms(groups: string[]): Promise<boolean> {
       s.user || s.cred ? { urls: s.url, username: s.user, credential: s.cred } : { urls: s.url }
     );
   const our = getOur();
-  for (const l of lines ?? []) if (l.name !== THEATER_LINE) upsert(sig(l.host), l.name, l.title ?? '', !!l['sfu-base']);
+  for (const l of lines ?? []) if (l.name !== KINO_LINE) upsert(sig(l.host), l.name, l.title ?? '', !!l['sfu-base']);
   for (const l of hosted ?? []) {
-    if (l.name === THEATER_LINE) continue;
+    if (l.name === KINO_LINE) continue;
     const g = l.group ? `${sig(l.group.ship)}/${l.group.name}` : null;
     const r = upsert(sig(l.host ?? our), l.name, l.title ?? '', !!l['sfu-base'] || !!sfu?.configured, g);
     if (r && Array.isArray(l.muted)) r.muted = l.muted.map(sig);
@@ -246,14 +265,14 @@ function onFact(ev: any) {
   if (ev.recv?.sig) return onSignal(sig(String(ev.recv.from)), ev.recv.sig);
   if (ev.open) {
     const o = ev.open;
-    if (o.name === THEATER_LINE) return;
+    if (o.name === KINO_LINE) return;
     upsert(sig(o.from), o.name, o.title ?? '', !!o['sfu-base']);
     emit();
   } else if (ev['on-line']) {
     const { from, name, who } = ev['on-line'];
     onPresence(lineRid(sig(from), name), (who ?? []).map(sig));
   } else if (ev.shut) {
-    if (ev.shut.name === THEATER_LINE) return;
+    if (ev.shut.name === KINO_LINE) return;
     const rid = lineRid(sig(ev.shut.from), ev.shut.name);
     if (state.current === rid) end('The host closed the room.');
     rooms.delete(rid);
