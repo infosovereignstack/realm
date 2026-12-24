@@ -1,6 +1,6 @@
 {
   "name": "@holium/realm",
-  "version": "0.0.27",
+  "version": "0.0.28",
   "description": "A desktop environment for Urbit",
   "desktopName": "realm.desktop",
   "main": "./dist/main/main.js",

@@ -1750,13 +1750,16 @@ a.holdable {
   right: -3px;
   width: 7px;
   height: 7px;
-  box-sizing: content-box;
-  border: 2px solid var(--solid);
   border-radius: 50%;
   background: #c8736b;
 }
+/* no red to tell it from the sigil: a ring does */
 .bw .lost-dot {
-  background: #000;
+  box-sizing: content-box;
+  top: -5px;
+  right: -5px;
+  border: 2px solid var(--solid);
+  background: var(--text);
 }
 .pop-back {
   position: fixed;
