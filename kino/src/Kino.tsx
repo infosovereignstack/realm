@@ -238,16 +238,21 @@ const Lobby = observer(function Lobby() {
   const name = useName();
   const [host, setHost] = useState('');
   const [title, setTitle] = useState(store.savedTitle);
-  // the public list is asked for whenever this screen comes up
+  // the public list is asked for when this screen comes up, and now and
+  // then while it's showing, so a Kino opened meanwhile turns up too
   useEffect(() => {
     const look = () => document.visibilityState === 'visible' && store.look();
     look();
     // the Kino we just left has told the list by now
     const again = setTimeout(look, 5000);
+    const every = setInterval(look, 20_000);
     document.addEventListener('visibilitychange', look);
+    window.addEventListener('focus', look);
     return () => {
       clearTimeout(again);
+      clearInterval(every);
       document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('focus', look);
     };
   }, []);
   // pals' first, then everyone's; a pal's public one shows once

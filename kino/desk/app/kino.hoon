@@ -136,7 +136,11 @@
   ^-  (quip card _this)
   ?+  path  (on-watch:def path)
     [%http-response *]  `this
-    [%page ~]           ?>(=(our src):bowl `this)
+  ::  the list as we last knew it; the page asks for a newer one
+  ::
+    [%page ~]
+    ?>  =(our src):bowl
+    [[%give %fact ~ %json !>((listing-json:lib rooms))]~ this]
   ::
       [%rooms ~]
     ?>  =(our.bowl discovery:lib)
