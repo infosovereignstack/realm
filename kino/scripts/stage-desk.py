@@ -2,10 +2,13 @@
 """Fill a mounted %kino desk with the app, ready to commit.
 
   npm run build && python3 scripts/stage-desk.py /path/to/pier/kino
+
+To test with another discovery ship: KINO_DISCOVERY=~bus python3 …
 """
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -37,6 +40,13 @@ for old in target.iterdir():
     shutil.rmtree(old) if old.is_dir() else old.unlink()
 shutil.copytree(root / 'desk', target, dirs_exist_ok=True)
 (target / 'desk.docket-0').write_text(docket)
+if os.environ.get('KINO_DISCOVERY'):
+    lib = target / 'lib' / 'kino.hoon'
+    was = lib.read_text()
+    now = re.sub(r'(discovery  )~[a-z-]+', r'\1' + os.environ['KINO_DISCOVERY'], was)
+    if now == was:
+        sys.exit('No discovery ship in lib/kino.hoon.')
+    lib.write_text(now)
 
 # The files are kept for a year by browsers (the agent says so), so the page
 # asks for each by what's in it. In Clay the extension is the last folder:

@@ -3,12 +3,13 @@
  * pals' open Kinos and invitations are listed first. One page for a phone
  * and for a window on a desktop, where the chat sits beside the film.
  */
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import { Avatar, type Contact, Icon, loadContacts } from './parts';
 import { connect, scry, setOnLost, watch } from './ship';
-import type { TrunkHostedRoom, TrunkLine } from './shims';
+import { theme } from './theme';
+import { RoomsIPC, type TrunkHostedRoom, type TrunkLine } from './shims';
 import { type Access, type Delivery, KINO_LINE, isKinoSig, normalizeShip, store } from './store';
 
 const FALLBACK_ICE: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -80,6 +81,7 @@ const begin = () =>
       scry<TrunkHostedRoom[]>('trunk', '/rooms'),
     ]);
     store.onLines(Array.isArray(lines) ? lines : [], Array.isArray(hosted) ? hosted : []);
+    RoomsIPC.listen((rooms) => store.onPublic(rooms));
     fromAddress();
     window.addEventListener('hashchange', fromAddress);
   })());
@@ -135,20 +137,25 @@ const Kino = observer(function Kino({ lost }: { lost: boolean }) {
     store.windowOpened();
     return () => store.windowClosed();
   }, []);
-  const n = store.roster.length - 1;
   return (
     <div className={`kino${active ? '' : ' idle'}`}>
       <header>
         <div className="title">
-          <h1>{active ? store.title || 'Kino' : 'Kino'}</h1>
-          <span className="sub">
-            {hosting
-              ? `You’re hosting · ${n > 0 ? `${n} watching` : 'nobody else yet'}`
-              : active
-              ? `Hosted by ${name(store.host)}`
-              : 'Watch a video together'}
-          </span>
+          {hosting ? <Title /> : <h1>{store.title || 'Kino'}</h1>}
+          {!hosting && (
+            <span className="sub">{active ? `Hosted by ${name(store.host)}` : 'Watch a video together'}</span>
+          )}
         </div>
+        {!theme.told && (
+          <button
+            className="round"
+            aria-label={theme.dark ? 'Light mode' : 'Dark mode'}
+            title={theme.dark ? 'Light mode' : 'Dark mode'}
+            onClick={theme.flip}
+          >
+            <Icon name={theme.dark ? 'sun' : 'moon'} />
+          </button>
+        )}
         {active && (
           <button className="btn small danger" onClick={() => (hosting ? store.closeKino() : store.leave())}>
             {hosting ? 'Close Kino' : 'Leave'}
@@ -185,6 +192,45 @@ const Kino = observer(function Kino({ lost }: { lost: boolean }) {
   );
 });
 
+/** The name of the Kino we host: click it to change it. */
+const Title = observer(function Title() {
+  const [text, setText] = useState<string | null>(null);
+  const done = (save: boolean) => {
+    if (save && text !== null && text.trim() !== store.title) store.rename(text);
+    setText(null);
+  };
+  if (text === null)
+    return (
+      <h1>
+        <button className="rename" title="Change the name" onClick={() => setText(store.title)}>
+          <span>{store.title}</span>
+          <Icon name="edit" size={15} />
+        </button>
+      </h1>
+    );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        done(true);
+      }}
+    >
+      <input
+        className="field name"
+        aria-label="Your Kino’s name"
+        placeholder={`${store.ourId}’s Kino`}
+        maxLength={80}
+        autoFocus
+        onFocus={(e) => e.target.select()}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => done(true)}
+        onKeyDown={(e) => e.key === 'Escape' && done(false)}
+      />
+    </form>
+  );
+});
+
 // ---------------------------------------------------------------
 // nothing open: invitations, pals' Kinos, host, join
 
@@ -192,6 +238,22 @@ const Lobby = observer(function Lobby() {
   const name = useName();
   const [host, setHost] = useState('');
   const [title, setTitle] = useState(store.savedTitle);
+  // the public list is asked for whenever this screen comes up
+  useEffect(() => {
+    const look = () => document.visibilityState === 'visible' && store.look();
+    look();
+    // the Kino we just left has told the list by now
+    const again = setTimeout(look, 5000);
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      clearTimeout(again);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, []);
+  // pals' first, then everyone's; a pal's public one shows once
+  const pals = new Set(store.palKinos.map((t) => t.host));
+  const counts = new Map(store.publicKinos.map((t) => [t.host, t.watching]));
+  const open = [...store.palKinos, ...store.publicKinos.filter((t) => !pals.has(t.host))];
   if (!store.ready)
     return (
       <div className="lobby">
@@ -226,15 +288,18 @@ const Lobby = observer(function Lobby() {
           ))}
         </div>
       )}
-      {store.palKinos.length > 0 && (
+      {open.length > 0 && (
         <div className="card wide">
           <h2>Open now</h2>
-          {store.palKinos.map((t) => (
+          {open.map((t) => (
             <div key={t.host} className="line">
               <Face ship={t.host} size={36} />
               <div className="who">
                 <b>{t.title || `${name(t.host)}’s Kino`}</b>
-                <span className="sub">{name(t.host)}</span>
+                <span className="sub">
+                  {name(t.host)}
+                  {!!counts.get(t.host) && ` · ${counts.get(t.host)} watching`}
+                </span>
               </div>
               <button className="btn small" onClick={() => store.join(t.host)}>
                 Join
@@ -339,39 +404,97 @@ const ACCESS: { value: Access; label: string }[] = [
   { value: 'public', label: 'Public' },
   { value: 'invite', label: 'Invite only' },
 ];
-const ACCESS_HINT: Record<Access, string> = {
-  friends: 'Mutual pals come straight in, and see it listed. Others knock.',
-  public: 'Anyone with your name comes straight in. Pals see it listed.',
-  invite: 'Only those you invite come straight in. Others knock.',
-};
 const AccessPicker = observer(function AccessPicker() {
   return (
-    <>
-      <Choice label="Who comes straight in" value={store.access} options={ACCESS} onChange={(a) => store.setAccess(a)} />
-      <p className="hint">{ACCESS_HINT[store.access]}</p>
-    </>
+    <Choice label="Who comes straight in" value={store.access} options={ACCESS} onChange={(a) => store.setAccess(a)} />
   );
 });
 
 // ---------------------------------------------------------------
 // hosting or watching
 
-type Tab = 'show' | 'chat' | 'people';
+type Part = 'controls' | 'watchers' | 'invite' | 'chat';
+const FOLDED = 'kino-folded';
+const readFolded = (): Part[] => {
+  try {
+    const all = JSON.parse(localStorage.getItem(FOLDED) || '');
+    if (Array.isArray(all)) return all;
+  } catch {
+    // nothing kept yet
+  }
+  return ['invite'];
+};
+
+/** A part of the side panel, under a heading that folds it away. */
+function Section(props: {
+  part: Part;
+  title: string;
+  folded: Part[];
+  fold: (part: Part) => void;
+  /** news while it's folded */
+  badge?: number;
+  children: ReactNode;
+}) {
+  const open = !props.folded.includes(props.part);
+  return (
+    <section className={`part ${props.part}-part${open ? ' open' : ''}`}>
+      <h2>
+        <button aria-expanded={open} onClick={() => props.fold(props.part)}>
+          <Icon name="caret" size={16} />
+          {props.title}
+          {!open && !!props.badge && <span className="badge">{props.badge}</span>}
+        </button>
+      </h2>
+      {open && props.children}
+    </section>
+  );
+}
+
+/** The film, and beside it who's watching, the controls and the chat. */
 const Room = observer(function Room() {
   const hosting = store.mode === 'hosting';
-  const [tab, setTab] = useState<Tab>(hosting ? 'show' : 'chat');
-  const tabs: { value: Tab; label: string }[] = [
-    ...(hosting ? [{ value: 'show' as Tab, label: 'Show' }] : []),
-    { value: 'chat', label: 'Chat' },
-    { value: 'people', label: `Watching (${store.roster.length})` },
-  ];
+  const [folded, setFolded] = useState(readFolded);
+  const fold = (part: Part) => {
+    const next = folded.includes(part) ? folded.filter((p) => p !== part) : [...folded, part];
+    setFolded(next);
+    localStorage.setItem(FOLDED, JSON.stringify(next));
+  };
+  // on a phone the controls fold when a film starts, to leave room for the chat
+  const showing = !!store.player;
+  useEffect(() => {
+    if (showing && matchMedia('(max-width: 759px)').matches)
+      setFolded((f) => (f.includes('controls') ? f : [...f, 'controls']));
+  }, [showing]);
+  const said = store.chat.length;
+  const chatOpen = !folded.includes('chat');
+  const [seen, setSeen] = useState(said);
+  useEffect(() => {
+    if (chatOpen) setSeen(said);
+  }, [chatOpen, said]);
+  const section = { folded, fold };
   return (
     <div className="room">
       <Stage />
       <aside>
-        {hosting && <Knocks />}
-        <Choice label="Panel" value={tab} options={tabs} onChange={setTab} />
-        {tab === 'chat' ? <Chat /> : tab === 'people' ? <People /> : <Show />}
+        <div className="upper">
+          {hosting && <Knocks />}
+          <Section part="watchers" title={`Watchers (${store.roster.length})`} {...section}>
+            <Watchers />
+          </Section>
+          {hosting && (
+            <Section part="controls" title="Controls" {...section}>
+              <Show />
+            </Section>
+          )}
+          {hosting && (
+            <Section part="invite" title="Invite" {...section}>
+              <Invite />
+            </Section>
+          )}
+        </div>
+        <Section part="chat" title="Chat" badge={Math.max(0, said - seen)} {...section}>
+          <Chat />
+        </Section>
       </aside>
     </div>
   );
@@ -590,7 +713,7 @@ const Chat = observer(function Chat() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [store.chat.length]);
   return (
-    <div className="chat">
+    <>
       <div className="lines" ref={list}>
         {store.chat.length === 0 && <p className="hint">Say something to everyone watching.</p>}
         {store.chat.map((l, i) => (
@@ -621,70 +744,74 @@ const Chat = observer(function Chat() {
           <Icon name="send" />
         </button>
       </form>
+    </>
+  );
+});
+
+const Watchers = observer(function Watchers() {
+  const name = useName();
+  const got = (m: (typeof store.roster)[number]) =>
+    m.ship === store.host
+      ? 'host'
+      : typeof m.got !== 'number'
+      ? null
+      : m.got === -1
+      ? 'can’t keep a copy'
+      : m.got < 1
+      ? `getting the film: ${Math.round(m.got * 100)}%`
+      : 'has the film';
+  return (
+    <div className="everyone">
+      {store.roster.map((m) => (
+        <div key={m.ship} className="line person">
+          <Face ship={m.ship} size={28} />
+          <div className="who">
+            <b>{m.ship === store.ourId ? 'You' : name(m.ship)}</b>
+            {got(m) && <span className="sub">{got(m)}</span>}
+          </div>
+          <Icon name={m.mic ? 'mic' : 'mic-off'} size={14} />
+        </div>
+      ))}
     </div>
   );
 });
 
-const People = observer(function People() {
+/** Host: ask someone over. Who hasn't come yet can be uninvited. */
+const Invite = observer(function Invite() {
   const name = useName();
-  const hosting = store.mode === 'hosting';
   const [ship, setShip] = useState('');
+  const here = new Set(store.roster.map((m) => m.ship));
+  const waiting = store.invited.filter((s) => !here.has(s));
   return (
-    <div className="pane">
-      {store.roster.map((m) => (
-        <div key={m.ship} className="line">
-          <Face ship={m.ship} size={30} />
-          <div className="who">
-            <b>{m.ship === store.ourId ? 'You' : name(m.ship)}</b>
-            {(m.ship === store.host || typeof m.got === 'number') && (
-              <span className="sub">
-                {m.ship === store.host
-                  ? 'host'
-                  : m.got === -1
-                  ? 'can’t keep a copy'
-                  : m.got! < 1
-                  ? `getting the film: ${Math.round(m.got! * 100)}%`
-                  : 'has the film'}
-              </span>
-            )}
-          </div>
-          <Icon name={m.mic ? 'mic' : 'mic-off'} size={16} />
-        </div>
-      ))}
-      {hosting && (
-        <>
-          <h2>Invite</h2>
-          <form
-            className="inline"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (store.invite(ship)) setShip('');
-            }}
-          >
-            <ShipField value={ship} onChange={setShip} />
-            <button className="btn" disabled={!ship.trim()}>
-              Invite
+    <>
+      <form
+        className="inline"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (store.invite(ship)) setShip('');
+        }}
+      >
+        <ShipField value={ship} onChange={setShip} />
+        <button className="btn" disabled={!ship.trim()}>
+          Invite
+        </button>
+      </form>
+      {waiting.length > 0 && (
+        <div className="chips">
+          {waiting.map((s) => (
+            <button key={s} className="chip" onClick={() => store.uninvite(s)} title={`Take back ${s}’s invitation`}>
+              {name(s)} · invited ✕
             </button>
-          </form>
-          {store.invited.length > 0 && (
-            <div className="chips">
-              {store.invited.map((s) => (
-                <button key={s} className="chip" onClick={() => store.uninvite(s)} title={`Remove ${s}`}>
-                  {name(s)} ✕
-                </button>
-              ))}
-            </div>
-          )}
-          <p className="hint">Those you invite always come straight in.</p>
-        </>
+          ))}
+        </div>
       )}
-    </div>
+    </>
   );
 });
 
 const DELIVERY: { value: Delivery; label: string }[] = [
-  { value: 'stream', label: 'Stream it' },
-  { value: 'copy', label: 'Give everyone a copy' },
+  { value: 'stream', label: 'Stream' },
+  { value: 'copy', label: 'Everyone receives the file first' },
 ];
 
 /** Host: what to show, and how. */
@@ -692,7 +819,6 @@ const Show = observer(function Show() {
   const file = useRef<HTMLInputElement>(null);
   const [link, setLink] = useState('');
   const [busy, setBusy] = useState(false);
-  const showing = !!store.player;
   const during = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -702,25 +828,8 @@ const Show = observer(function Show() {
     }
   };
   return (
-    <div className="pane">
-      {showing && (
-        <div className="line">
-          <div className="who">
-            <span className="sub">Showing</span>
-            <b>{store.movieTitle || 'A video'}</b>
-          </div>
-          <button className="btn small ghost" onClick={() => store.stopMovie()}>
-            Stop
-          </button>
-        </div>
-      )}
-      <h2>A video file</h2>
+    <>
       <Choice label="How it reaches everyone" value={store.delivery} options={DELIVERY} onChange={(d) => store.setDelivery(d)} />
-      <p className="hint">
-        {store.delivery === 'stream'
-          ? 'It plays at once. Your upload speed sets the picture quality.'
-          : 'Everyone gets the file first, then plays their own in step with you: best quality.'}
-      </p>
       <input
         ref={file}
         type="file"
@@ -735,7 +844,7 @@ const Show = observer(function Show() {
       <button className="btn full" disabled={busy} onClick={() => file.current?.click()}>
         <Icon name="video" size={18} /> {busy ? 'Opening…' : 'Pick a video'}
       </button>
-      <h2>Or a link</h2>
+      <h3>Link</h3>
       <form
         className="inline"
         onSubmit={(e) => {
@@ -756,12 +865,11 @@ const Show = observer(function Show() {
           Show
         </button>
       </form>
-      <h2>Who comes straight in</h2>
       <AccessPicker />
       <label className="check">
         <input type="checkbox" checked={store.hostOnly} onChange={(e) => store.setHostOnly(e.target.checked)} />
         Only I play, pause and skip
       </label>
-    </div>
+    </>
   );
 });

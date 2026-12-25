@@ -3,7 +3,7 @@
  * scries, pals from %pals, and a copy of the film kept in this browser
  * (which keeps a big one on disk).
  */
-import { poke, reconnect, scry } from './ship';
+import { poke, reconnect, scry, watch } from './ship';
 
 const tilde = (s: string) => (s.startsWith('~') ? s : `~${s}`);
 
@@ -34,6 +34,27 @@ export const TrunkIPC = {
   openRoom: (name: string, title: string, members: string[], admins: string[]) =>
     act({ 'open-room': { name, title, members, admins } }),
   closeRoom: (name: string) => act({ 'close-room': { name } }),
+};
+
+export type PublicRoom = { host: string; title: string; watching: number };
+
+/** The list of public Kinos, through our own ship's %kino. */
+const room = (json: unknown) => poke('kino', 'json', json);
+export const RoomsIPC = {
+  open: (title: string, watching: number) => room({ open: { title, watching } }),
+  close: () => room({ close: null }),
+  look: () => room({ look: null }),
+  listen: (fn: (rooms: PublicRoom[]) => void) =>
+    watch('kino', '/page', (all: any) => {
+      if (!Array.isArray(all)) return;
+      fn(
+        all.map((r) => ({
+          host: tilde(String(r?.host ?? '')),
+          title: String(r?.title ?? '').slice(0, 80),
+          watching: Number(r?.watching) || 0,
+        }))
+      );
+    }),
 };
 
 /** Mutual pals, as the desktop's friends list marks them ('fren'). */

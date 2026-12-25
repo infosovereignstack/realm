@@ -38,6 +38,10 @@
 // announced as a %trunk line named realm-theater whose members are our
 // mutual pals. %trunk tells each member once when it opens, changes or
 // closes, and their ship keeps the list, so nobody polls anyone.
+//
+// A Public one is also listed for everyone: our ship's %kino tells the
+// discovery ship (desk/lib/kino.hoon) its name and how many watch, and
+// asks it for the list when the home screen shows.
 import { configure, makeObservable, observable, runInAction } from 'mobx';
 
 import {
@@ -45,6 +49,8 @@ import {
   FriendsIPC,
   notify,
   CopyIPC,
+  RoomsIPC,
+  type PublicRoom,
   TrunkIPC,
   type TrunkHostedRoom,
   type TrunkLine,
@@ -103,6 +109,10 @@ const PALS_TTL_MS = 60_000;
 const READY_MS = 25_000;
 /** re-check (locally) whether our pals changed while hosting */
 const ANNOUNCE_CHECK_MS = 10 * 60_000;
+/** a public Kino says it's still open (the discovery ship waits 11 minutes) */
+const REPORT_EVERY_MS = 5 * 60_000;
+/** people come and go in bunches: one report for them all */
+const REPORT_WAIT_MS = 2_000;
 
 const DEAF =
   "Kino isn't hearing back from your ship, so friends' join requests and invitations can't reach you. Reload Kino. If that doesn't help, check that %trunk is running on your ship.";
@@ -251,7 +261,7 @@ type Msg =
       chat: ChatLine[];
       hostOnly?: boolean;
     }
-  | { t: 'settings'; hostOnly: boolean }
+  | { t: 'settings'; hostOnly: boolean; title?: string }
   | { t: 'progress'; id: string; got: number }
   | { t: 'roster'; roster: Member[] }
   | { t: 'movie'; movie: MovieState | null }
@@ -298,6 +308,8 @@ export class KinoStore {
     null;
   /** Kinos our pals have open, as their ships told ours */
   palKinos: PalKino[] = [];
+  /** Public Kinos, as the discovery ship lists them */
+  publicKinos: PublicRoom[] = [];
   /** whether a signal to our own ship came back: null until checked */
   hearing: boolean | null = null;
 
@@ -323,6 +335,9 @@ export class KinoStore {
   private pals: { at: number; set: Set<string> } | null = null;
   /** the line we last announced, so an unchanged one isn't sent again */
   private announced: string | null = null;
+  /** what the discovery ship was last told, null if we're not listed */
+  private reported: string | null = null;
+  private reportTimer: ReturnType<typeof setTimeout> | null = null;
   private ac: AudioContext | null = null;
   private micStream: MediaStream | null = null;
   private micGain: GainNode | null = null;
@@ -366,6 +381,7 @@ export class KinoStore {
       hostOnly: observable,
       copy: observable.ref,
       palKinos: observable,
+      publicKinos: observable,
       hearing: observable,
     });
     // keep checking while it matters: a Kino open, or the window up
@@ -378,6 +394,10 @@ export class KinoStore {
     setInterval(() => {
       if (this.mode === 'hosting') this.announce(true);
     }, ANNOUNCE_CHECK_MS);
+    setInterval(() => {
+      this.reported = this.reported && '';
+      this.report();
+    }, REPORT_EVERY_MS);
     // closed: pals stop seeing it, and everyone here hears it at once
     window.addEventListener('pagehide', () => {
       if (this.mode === 'hosting') this.closeKino();
@@ -850,6 +870,7 @@ export class KinoStore {
     });
     this.roster = roster;
     this.broadcast({ t: 'roster', roster });
+    this.reportSoon();
   }
 
   private addChat(from: string, raw: string) {
@@ -1261,6 +1282,17 @@ export class KinoStore {
 
   // ------------------ settings (host) ------------------ //
 
+  /** A new name for the Kino we host: everyone watching sees it at once. */
+  rename(raw: string) {
+    const name = raw.trim().slice(0, 80);
+    if (this.mode !== 'hosting') return;
+    this.title = name || `${this.ourId}'s Kino`;
+    this.savedTitle = name;
+    this.save();
+    this.broadcast({ t: 'settings', hostOnly: this.hostOnly, title: this.title });
+    this.announce();
+  }
+
   setAccess(a: Access) {
     this.access = a;
     this.save();
@@ -1304,6 +1336,7 @@ export class KinoStore {
    * see changed: the title, the pals, or whether it's listed at all.
    */
   private async announce(fresh = false) {
+    this.report();
     const listed = this.mode === 'hosting' && this.access !== 'invite';
     if (!listed) {
       if (this.announced === null) return;
@@ -1319,6 +1352,46 @@ export class KinoStore {
     TrunkIPC.openRoom(KINO_LINE, this.title, pals, []).catch(() => {
       this.announced = null;
     });
+  }
+
+  // ------------------ public Kinos ------------------ //
+
+  /** Tell the discovery ship what's new about our public Kino, or that it's over. */
+  private report() {
+    if (this.reportTimer) clearTimeout(this.reportTimer);
+    this.reportTimer = null;
+    if (this.mode !== 'hosting' || this.access !== 'public') {
+      if (this.reported === null) return;
+      this.reported = null;
+      RoomsIPC.close().catch(() => {});
+      return;
+    }
+    const watching = Math.max(1, this.roster.length);
+    const key = JSON.stringify([this.title, watching]);
+    if (key === this.reported) return;
+    this.reported = key;
+    RoomsIPC.open(this.title, watching).catch(() => {
+      // said again with the next change, or in a few minutes
+      if (this.reported === key) this.reported = '';
+    });
+  }
+
+  private reportSoon() {
+    if (this.access !== 'public' || this.reported === null) return;
+    if (!this.reportTimer)
+      this.reportTimer = setTimeout(() => this.report(), REPORT_WAIT_MS);
+  }
+
+  /** Ask for the list again; it arrives in onPublic. */
+  look() {
+    if (this.ready) RoomsIPC.look().catch(() => {});
+  }
+
+  onPublic(rooms: PublicRoom[]) {
+    this.publicKinos = rooms.filter((r) => r.host !== this.ourId);
+    // still listed from a Kino that never closed (a crash)
+    if (rooms.length > this.publicKinos.length && this.mode !== 'hosting')
+      this.unlessHosting(() => RoomsIPC.close());
   }
 
   // ------------------ pals' Kinos ------------------ //
@@ -1337,14 +1410,18 @@ export class KinoStore {
     if (
       this.mode !== 'hosting' &&
       (hosted ?? []).some((h) => h.name === KINO_LINE)
-    ) {
-      const n = nonce();
-      this.send(this.ourId, { offer: { id: `${WHO}${n}`, sdp: '', fpr: '' } });
-      setTimeout(() => {
-        if (!this.taken.delete(n) && this.mode !== 'hosting')
-          TrunkIPC.closeRoom(KINO_LINE).catch(() => {});
-      }, TAKEN_WAIT_MS);
-    }
+    )
+      this.unlessHosting(() => TrunkIPC.closeRoom(KINO_LINE));
+  }
+
+  /** Do this unless another of our devices says it's the one hosting. */
+  private unlessHosting(clear: () => Promise<unknown>) {
+    const n = nonce();
+    this.send(this.ourId, { offer: { id: `${WHO}${n}`, sdp: '', fpr: '' } });
+    setTimeout(() => {
+      if (!this.taken.delete(n) && this.mode !== 'hosting')
+        clear().catch(() => {});
+    }, TAKEN_WAIT_MS);
   }
 
   onLineOpen(from: string, title: string) {
@@ -1641,6 +1718,7 @@ export class KinoStore {
           this.onMovie(msg.movie);
         } else if (msg.t === 'settings') {
           this.hostOnly = !!msg.hostOnly;
+          if (msg.title) this.title = String(msg.title).slice(0, 80);
         } else if (msg.t === 'chat' && msg.from) {
           this.chat.push({
             from: msg.from,
