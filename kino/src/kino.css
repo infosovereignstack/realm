@@ -155,7 +155,7 @@ header {
   opacity: 0.6;
 }
 .banner.error {
-  color: var(--accent);
+  color: var(--danger);
 }
 
 .btn {
@@ -204,10 +204,11 @@ header {
 }
 /* Realm shows its own bar with the name */
 .in-realm .kino.idle header {
-  display: none;
+  min-height: 0;
+  padding-bottom: 0;
 }
-.in-realm .kino.idle {
-  padding-top: 14px;
+.in-realm .kino.idle .title > * {
+  display: none;
 }
 .inline {
   display: flex;
@@ -379,8 +380,8 @@ header {
   object-fit: contain;
   background: #000;
 }
-.kino-youtube,
-.kino-youtube iframe {
+.kino-frame,
+.kino-frame iframe {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -590,9 +591,24 @@ aside {
   flex-direction: column;
   overflow-wrap: anywhere;
 }
-.said b {
+.by {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: 12px;
   color: var(--text-2);
+}
+.by time {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.said.mine .by {
+  align-self: flex-end;
+  color: inherit;
+  opacity: 0.8;
+}
+.said.mine .by b {
+  display: none;
 }
 .said.mine {
   align-self: flex-end;
@@ -639,4 +655,293 @@ aside {
   .spinner {
     animation-duration: 3s;
   }
+}
+
+/* ---------------- settings ---------------- */
+dialog {
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--page);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+}
+.settings {
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+.sheet h1 {
+  flex: 1;
+}
+.sheet section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+}
+.sheet section > .inline {
+  flex: none;
+}
+.sheet form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sheet .field {
+  flex: none;
+}
+.sheet .check input {
+  flex: none;
+  margin: 0;
+}
+.sheet .check .sub {
+  display: block;
+}
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hint b {
+  color: var(--text);
+  font-weight: 500;
+}
+.hint.wrong {
+  color: var(--danger);
+}
+.ask {
+  width: min(320px, calc(100vw - 48px));
+  padding: 20px;
+}
+.ask .inline {
+  margin-top: 16px;
+}
+.ask .btn {
+  flex: 1;
+}
+.banner .grow {
+  flex: 1;
+}
+
+/* ---------------- compact: more film, less furniture ---------------- */
+.compact header {
+  min-height: 40px;
+  padding: 4px 10px;
+  gap: 6px;
+}
+.compact header h1 {
+  font-size: 14px;
+}
+.compact .rename {
+  min-height: 28px;
+}
+.compact .title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.compact .title form {
+  flex: 1;
+}
+.compact .field.name {
+  height: 28px;
+  font-size: 14px;
+}
+.compact header .round {
+  width: 30px;
+  height: 30px;
+}
+.compact header svg {
+  width: 16px;
+  height: 16px;
+}
+.compact .btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.compact header .btn {
+  height: 26px;
+}
+.compact .btn svg {
+  width: 15px;
+  height: 15px;
+}
+.compact .banner {
+  margin: 0 10px 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.compact .choice {
+  padding: 2px;
+  border-radius: 8px;
+}
+.compact .choice button {
+  min-height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.compact .lobby {
+  gap: 8px;
+  padding: 2px 10px 12px;
+}
+.compact .card {
+  padding: 10px 12px;
+  gap: 8px;
+  border-radius: 10px;
+}
+.compact .controls {
+  min-height: 34px;
+  padding: 2px 8px;
+}
+.compact .play {
+  width: 26px;
+  height: 26px;
+  font-size: 10px;
+}
+.compact .controls .round {
+  width: 28px;
+  height: 28px;
+}
+.compact .controls .round svg {
+  width: 16px;
+  height: 16px;
+}
+.compact .part {
+  gap: 6px;
+}
+.compact .part.open {
+  padding-bottom: 8px;
+}
+.compact .part h2 {
+  font-size: 13px;
+}
+.compact .part h2 button {
+  min-height: 28px;
+  margin-bottom: -2px;
+}
+.compact .part h3 {
+  display: none;
+}
+.compact .check {
+  gap: 7px;
+  font-size: 13px;
+}
+.compact .part .check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+/* watchers sit side by side, a name each */
+.compact .everyone {
+  flex-flow: row wrap;
+  gap: 4px;
+  max-height: 96px;
+}
+.compact .person {
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px 2px 3px;
+  border-radius: 7px;
+  background: var(--card);
+  font-size: 12px;
+}
+.compact .person .avatar {
+  zoom: 0.65;
+}
+.compact .person .who {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+}
+.compact .person .sub {
+  font-size: 11px;
+}
+.compact .person > svg {
+  width: 11px;
+  height: 11px;
+}
+/* and the chat is lines, not bubbles */
+.compact .lines {
+  gap: 2px;
+}
+.compact .said,
+.compact .said.mine {
+  display: block;
+  align-self: stretch;
+  max-width: none;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.compact .said .by,
+.compact .said.mine .by {
+  display: inline;
+  margin-right: 6px;
+  color: var(--text-2);
+  opacity: 1;
+}
+.compact .said .by b,
+.compact .said.mine .by b {
+  display: inline;
+  font-size: 13px;
+  color: var(--text);
+}
+.compact .said.mine .by b {
+  color: var(--accent);
+}
+.compact .by time {
+  float: left;
+  margin-right: 6px;
+  line-height: 17px;
+}
+@media (min-width: 760px) {
+  .compact aside {
+    width: 276px;
+    padding: 0 8px 8px;
+  }
+  .compact .field:not(.name) {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 7px;
+    font-size: 13px;
+  }
+  .compact .volume input {
+    width: 56px;
+  }
+}
+@media (max-width: 759px) {
+  /* under 16px, phones zoom in on a field */
+  .compact .field:not(.name) {
+    height: 34px;
+  }
+}
+.live {
+  font-size: 13px;
+  font-weight: 500;
+}
+.live::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #ff5b52;
 }

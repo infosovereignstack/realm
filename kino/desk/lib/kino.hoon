@@ -21,7 +21,7 @@
   =.  all  (fresh now all)
   ?:  ?=(%close -.report)  (~(del by all) who)
   ?>  (lte (met 3 title.room.report) 320)
-  =.  watching.room.report  (min 9 watching.room.report)
+  =.  watching.room.report  (min 25 watching.room.report)
   (~(put by all) who [room.report now])
 ::  the fullest first
 ::

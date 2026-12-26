@@ -6,7 +6,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { observer } from 'mobx-react-lite';
 
-import { Avatar, type Contact, Icon, loadContacts } from './parts';
+import { Avatar, Choice, type Contact, Icon, loadContacts } from './parts';
+import { settings } from './settings';
+import { SettingsSheet } from './SettingsSheet';
 import { connect, scry, setOnLost, watch } from './ship';
 import { theme } from './theme';
 import { RoomsIPC, type TrunkHostedRoom, type TrunkLine } from './shims';
@@ -25,6 +27,9 @@ const fmt = (s: number) => {
   const mm = h ? String(m).padStart(2, '0') : String(m);
   return `${h ? `${h}:` : ''}${mm}:${String(sec).padStart(2, '0')}`;
 };
+
+const clock = (at: number) =>
+  new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 const Names = createContext<Record<string, Contact>>({});
 const useName = () => {
@@ -132,6 +137,7 @@ const Kino = observer(function Kino({ lost }: { lost: boolean }) {
   const name = useName();
   const active = store.mode !== 'idle';
   const hosting = store.mode === 'hosting';
+  const [setting, setSetting] = useState(false);
   // open: invitations are checked for; closing the page leaves (the store)
   useEffect(() => {
     store.windowOpened();
@@ -156,6 +162,9 @@ const Kino = observer(function Kino({ lost }: { lost: boolean }) {
             <Icon name={theme.dark ? 'sun' : 'moon'} />
           </button>
         )}
+        <button className="round" aria-label="Settings" title="Settings" onClick={() => setSetting(true)}>
+          <Icon name="cog" />
+        </button>
         {active && (
           <button className="btn small danger" onClick={() => (hosting ? store.closeKino() : store.leave())}>
             {hosting ? 'Close Kino' : 'Leave'}
@@ -175,6 +184,26 @@ const Kino = observer(function Kino({ lost }: { lost: boolean }) {
           <Icon name="close" size={16} />
         </button>
       )}
+      {settings.said && (
+        <button className="banner" onClick={() => settings.clearSaid()}>
+          {settings.said}
+          <Icon name="close" size={16} />
+        </button>
+      )}
+      {settings.waiting && (
+        <div className="banner">
+          <span className="grow">
+            Save {settings.waiting.name} in {settings.folderName}?
+          </span>
+          <button className="btn small" onClick={() => settings.saveWaiting()}>
+            Save
+          </button>
+          <button className="btn small ghost" onClick={() => settings.dropWaiting()}>
+            No
+          </button>
+        </div>
+      )}
+      {setting && <SettingsSheet onClose={() => setSetting(false)} />}
       {store.mode === 'idle' ? (
         <Lobby />
       ) : store.mode === 'joining' ? (
@@ -375,35 +404,6 @@ const ShipField = ({ value, onChange }: { value: string; onChange: (v: string) =
   />
 );
 
-function Choice<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="choice" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="radio"
-          aria-checked={o.value === value}
-          className={o.value === value ? 'on' : ''}
-          onClick={() => onChange(o.value)}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 const ACCESS: { value: Access; label: string }[] = [
   { value: 'friends', label: 'Friends' },
   { value: 'public', label: 'Public' },
@@ -586,6 +586,7 @@ const Stage = observer(function Stage() {
   let position = 0;
   let duration = 0;
   let playing = false;
+  const live = hosting ? !!p?.live : !!store.movie?.live;
   if (hosting && p) {
     position = p.time;
     duration = p.duration;
@@ -650,8 +651,8 @@ const Stage = observer(function Stage() {
             >
               {playing ? '❚❚' : '▶'}
             </button>
-            <span className="time">{fmt(position)}</span>
-            <input
+            {live ? <span className="film live">Live</span> : <span className="time">{fmt(position)}</span>}
+            {!live && <input
               className="seek"
               type="range"
               aria-label="Position"
@@ -661,8 +662,8 @@ const Stage = observer(function Stage() {
               value={Math.min(position, duration || position)}
               disabled={!can || !duration}
               onChange={(e) => store.controlMovie({ action: 'seek', position: Number(e.target.value) })}
-            />
-            <span className="time">{fmt(duration)}</span>
+            />}
+            {!live && <span className="time">{fmt(duration)}</span>}
             <label className="volume">
               <Icon name="volume" size={18} />
               <input
@@ -723,7 +724,12 @@ const Chat = observer(function Chat() {
         {store.chat.length === 0 && <p className="hint">Say something to everyone watching.</p>}
         {store.chat.map((l, i) => (
           <div key={`${l.time}-${i}`} className={`said${l.from === store.ourId ? ' mine' : ''}`}>
-            {l.from !== store.ourId && <b>{name(l.from)}</b>}
+            <span className="by">
+              <b>{l.from === store.ourId ? 'You' : name(l.from)}</b>
+              <time dateTime={new Date(l.time).toISOString()} title={new Date(l.time).toLocaleString()}>
+                {clock(l.time)}
+              </time>
+            </span>
             <span>{l.text}</span>
           </div>
         ))}
@@ -755,9 +761,13 @@ const Chat = observer(function Chat() {
 
 const Watchers = observer(function Watchers() {
   const name = useName();
-  const got = (m: (typeof store.roster)[number]) =>
-    m.ship === store.host
+  const got = (m: (typeof store.roster)[number]) => {
+    const to = store.roster.filter((o) => o.from === m.ship).length;
+    const passing = to ? `passing the film on to ${to}` : m.from ? `gets the film from ${m.from === store.ourId ? 'you' : name(m.from)}` : null;
+    return m.ship === store.host
       ? 'host'
+      : passing
+      ? passing
       : typeof m.got !== 'number'
       ? null
       : m.got === -1
@@ -765,6 +775,7 @@ const Watchers = observer(function Watchers() {
       : m.got < 1
       ? `getting the film: ${Math.round(m.got * 100)}%`
       : 'has the film';
+  };
   return (
     <div className="everyone">
       {store.roster.map((m) => (
@@ -860,7 +871,7 @@ const Show = observer(function Show() {
         <input
           className="field"
           aria-label="Link"
-          placeholder="YouTube, MP4 or WebM"
+          placeholder="YouTube, Vimeo, MP4…"
           autoCapitalize="none"
           autoCorrect="off"
           value={link}

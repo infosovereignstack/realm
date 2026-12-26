@@ -1,6 +1,8 @@
 // What plays a Kino's film on this computer: a <video> (a file, a
-// downloaded copy or a link) or YouTube's embedded player. The store
-// drives either one the same way, to follow the host.
+// downloaded copy, a link or a stream), or YouTube's or Vimeo's embedded
+// player. The store drives each the same way, to follow the host.
+import hlsFile from 'hls.js/dist/hls.min.js?url';
+import type Hls from 'hls.js';
 
 export interface Player {
   /** what goes on the stage */
@@ -8,6 +10,10 @@ export interface Player {
   readonly time: number;
   readonly duration: number;
   readonly playing: boolean;
+  /** happening now: there's no position to share, only play and pause */
+  readonly live?: boolean;
+  /** still getting to where it was sent */
+  readonly busy?: boolean;
   /** resolves once it can play, rejects if it never will */
   readonly ready: Promise<void>;
   /** put it on the stage (a YouTube frame only loads once it's there) */
@@ -23,13 +29,13 @@ export class VideoPlayer implements Player {
   readonly el: HTMLVideoElement;
   readonly ready: Promise<void>;
 
-  constructor(src: string, onChange: () => void) {
+  constructor(src: string | null, onChange: () => void) {
     const v = document.createElement('video');
     v.playsInline = true;
     v.preload = 'auto';
     v.className = 'kino-video';
     v.controls = false;
-    v.src = src;
+    if (src) v.src = src;
     this.el = v;
     this.ready = new Promise((resolve, reject) => {
       v.addEventListener('loadedmetadata', () => resolve(), { once: true });
@@ -59,6 +65,14 @@ export class VideoPlayer implements Player {
     return !this.el.paused && !this.el.ended;
   }
 
+  get live() {
+    return this.el.duration === Infinity;
+  }
+
+  get busy() {
+    return this.el.seeking;
+  }
+
   play() {
     this.el.play().catch(() => {});
   }
@@ -82,6 +96,238 @@ export class VideoPlayer implements Player {
     v.removeAttribute('src');
     v.load();
     v.remove();
+  }
+}
+
+// ------------------ streams (.m3u8) ------------------ //
+
+let hlsLib: Promise<typeof Hls> | null = null;
+
+/** hls.js, from our own ship, the first time there's a stream to play. */
+const loadHls = (): Promise<typeof Hls> =>
+  (hlsLib ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    // kept by the browser for a year, so a new version needs a new address
+    s.src = `${hlsFile}?v=${__HLS__}`;
+    s.onload = () => resolve((window as any).Hls);
+    s.onerror = () => {
+      hlsLib = null;
+      reject(new Error("couldn't load the stream player"));
+    };
+    document.head.appendChild(s);
+  }));
+
+export class HlsPlayer extends VideoPlayer {
+  private hls: Hls | null = null;
+  private isLive = false;
+  private gone = false;
+
+  constructor(url: string, onChange: () => void) {
+    super(null, onChange);
+    this.start(url, onChange).catch(() => this.native(url));
+  }
+
+  private async start(url: string, onChange: () => void) {
+    const H = await loadHls();
+    if (this.gone) return;
+    if (!H.isSupported()) return this.native(url);
+    const hls = new H({ capLevelToPlayerSize: true, maxLiveSyncPlaybackRate: 1.1, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 10 });
+    this.hls = hls;
+    let retries = 0;
+    let started = false;
+    hls.on(H.Events.LEVEL_LOADED, (_e, d) => {
+      started = true;
+      if (this.isLive === d.details.live) return;
+      this.isLive = d.details.live;
+      onChange();
+    });
+    hls.on(H.Events.ERROR, (_e, d) => {
+      if (!d.fatal) return;
+      // a site that refuses pages may still let the browser itself play it
+      if (!started) return this.native(url);
+      retries += 1;
+      if (retries > 5) return this.el.dispatchEvent(new Event('error'));
+      if (d.type === H.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      else setTimeout(() => this.hls?.startLoad(), 1000 * retries);
+    });
+    hls.loadSource(url);
+    hls.attachMedia(this.el);
+  }
+
+  private native(url: string) {
+    if (this.gone) return;
+    this.hls?.destroy();
+    this.hls = null;
+    this.el.src = url;
+  }
+
+  get live() {
+    return this.isLive || super.live;
+  }
+
+  get time() {
+    return this.live ? 0 : super.time;
+  }
+
+  get duration() {
+    return this.live ? 0 : super.duration;
+  }
+
+  /** Live goes on without us while it's paused: back to now. */
+  play() {
+    const now = this.isLive ? this.hls?.liveSyncPosition : null;
+    if (now && now - this.el.currentTime > 5) this.el.currentTime = now;
+    super.play();
+  }
+
+  seek(t: number) {
+    if (!this.live) super.seek(t);
+  }
+
+  destroy() {
+    this.gone = true;
+    this.hls?.destroy();
+    this.hls = null;
+    super.destroy();
+  }
+}
+
+// ------------------ Vimeo ------------------ //
+
+let vimeoApi: Promise<any> | null = null;
+
+const loadVimeo = (): Promise<any> =>
+  (vimeoApi ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://player.vimeo.com/api/player.js';
+    s.onload = () => resolve((window as any).Vimeo);
+    s.onerror = () => {
+      vimeoApi = null;
+      reject(new Error("couldn't load Vimeo"));
+    };
+    document.head.appendChild(s);
+  }));
+
+/**
+ * Vimeo's player in its frame. It answers questions later rather than at
+ * once, so what it last said is kept here, and the time runs on from there.
+ */
+export class VimeoPlayer implements Player {
+  readonly el: HTMLDivElement;
+  readonly ready: Promise<void>;
+  duration = 0;
+  title = '';
+  private v: any = null;
+  private gone = false;
+  private at = { time: 0, when: 0 };
+  private isPlaying = false;
+  private wantPlay = false;
+  private seeking = false;
+  private volume = 1;
+  private resolveReady: () => void = () => {};
+  private rejectReady: (e: Error) => void = () => {};
+  private video: string;
+  private hash?: string;
+  private onChange: () => void;
+
+  constructor(video: string, hash: string | undefined, onChange: () => void) {
+    this.video = video;
+    this.hash = hash;
+    this.onChange = onChange;
+    this.el = document.createElement('div');
+    this.el.className = 'kino-video kino-frame';
+    this.ready = new Promise<void>((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.ready.catch(() => {});
+  }
+
+  mount(parent: HTMLElement) {
+    if (this.el.parentElement === parent && this.v) return;
+    parent.prepend(this.el);
+    this.build().catch((e) => this.rejectReady(e));
+  }
+
+  private async build() {
+    const from = this.time;
+    this.v = null;
+    this.el.textContent = '';
+    const V = await loadVimeo();
+    if (this.gone) return;
+    const url = `https://vimeo.com/${this.video}${this.hash ? `/${this.hash}` : ''}`;
+    const v = new V.Player(this.el, { url, controls: false, dnt: true, autopause: false, playsinline: true, title: false, byline: false, portrait: false });
+    this.v = v;
+    const say = (time: number) => (this.at = { time, when: Date.now() });
+    const state = (playing: boolean) => (d: any) => {
+      if (this.v !== v) return;
+      say(d.seconds);
+      this.isPlaying = playing;
+      this.onChange();
+    };
+    v.on('play', state(true));
+    v.on('pause', state(false));
+    v.on('ended', state(false));
+    v.on('timeupdate', (d: any) => this.v === v && !this.seeking && say(d.seconds));
+    v.on('seeked', (d: any) => {
+      if (this.v !== v) return;
+      this.seeking = false;
+      say(d.seconds);
+      this.onChange();
+    });
+    await v.ready();
+    [this.duration, this.title] = await Promise.all([v.getDuration(), v.getVideoTitle()]);
+    if (this.gone || this.v !== v) return;
+    v.setVolume(this.volume).catch(() => {});
+    if (from) this.seek(from);
+    if (this.wantPlay) this.play();
+    this.resolveReady();
+    this.onChange();
+  }
+
+  get time() {
+    const run = this.isPlaying && !this.seeking ? (Date.now() - this.at.when) / 1000 : 0;
+    const t = this.at.time + Math.min(run, 1);
+    return this.duration ? Math.min(t, this.duration) : t;
+  }
+
+  get playing() {
+    return this.isPlaying || (this.wantPlay && !this.v);
+  }
+
+  get busy() {
+    return this.seeking;
+  }
+
+  play() {
+    this.wantPlay = true;
+    this.v?.play().catch(() => {});
+  }
+
+  pause() {
+    this.wantPlay = false;
+    this.v?.pause().catch(() => {});
+  }
+
+  seek(t: number) {
+    const to = Math.max(0, this.duration ? Math.min(t, this.duration - 0.1) : t);
+    this.at = { time: to, when: Date.now() };
+    if (!this.v) return;
+    this.seeking = true;
+    const done = () => (this.seeking = false);
+    this.v.setCurrentTime(to).then(done, done);
+  }
+
+  setVolume(n: number) {
+    this.volume = n;
+    this.v?.setVolume(n).catch(() => {});
+  }
+
+  destroy() {
+    this.gone = true;
+    this.v?.destroy().catch(() => {});
+    this.v = null;
+    this.el.remove();
   }
 }
 
@@ -168,7 +414,7 @@ export class YouTubePlayer implements Player {
     this.onChange = onChange;
     this.onFail = onFail;
     const box = document.createElement('div');
-    box.className = 'kino-video kino-youtube';
+    box.className = 'kino-video kino-frame';
     this.el = box;
     this.ready = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;

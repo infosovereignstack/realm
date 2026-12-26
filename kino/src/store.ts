@@ -30,9 +30,12 @@
 //
 // Instead of streaming, the host can give everyone a copy of the file
 // first (sent over the same connection, saved to disk by the main
-// process), or show a link (a video file or YouTube) that everyone loads
+// process), or show a link (see links.ts) that everyone loads
 // themselves. Then each computer plays its own and follows the host's
 // play, pause and seek.
+//
+// A streamed film can also go from watcher to watcher when the host can't
+// keep up: see relay.ts.
 //
 // Pals find a Public or Friends Kino on their home screen: it is
 // announced as a %trunk line named realm-theater whose members are our
@@ -42,7 +45,7 @@
 // A Public one is also listed for everyone: our ship's %kino tells the
 // discovery ship (desk/lib/kino.hoon) its name and how many watch, and
 // asks it for the list when the home screen shows.
-import { configure, makeObservable, observable, runInAction } from 'mobx';
+import { configure, makeObservable, observable, reaction, runInAction } from 'mobx';
 
 import {
   fingerprint,
@@ -60,13 +63,10 @@ import {
 // the desktop's store, as it is: its changes needn't all be in actions
 configure({ enforceActions: 'never' });
 
-import {
-  Player,
-  VideoPlayer,
-  youTubeId,
-  YouTubePlayer,
-  youTubeStart,
-} from './players';
+import { findVideo, type LinkSource } from './links';
+import { HlsPlayer, type Player, VideoPlayer, VimeoPlayer, YouTubePlayer } from './players';
+import { isRelayMsg, MAX_DIRECT, RELAY_MARK, RelayHost, type RelayMsg, RelayPeer, type Seat } from './relay';
+import { settings } from './settings';
 
 const SIG = 'theater/';
 const INVITE = 'theater/invite/';
@@ -80,7 +80,11 @@ const WHO = 'theater/who/';
 /** how long our other devices get to say they're the ones hosting */
 const TAKEN_WAIT_MS = 4_000;
 
-const MAX_VIEWERS = 8;
+const MAX_VIEWERS = MAX_DIRECT;
+/** with watchers passing the film on */
+const MAX_RELAYED = 24;
+/** copies going out at once; the rest wait their turn */
+const MAX_COPYING = 8;
 const KNOCK_MS = 60_000;
 const JOIN_TIMEOUT_MS = 75_000;
 const ICE_WAIT_MS = 4_000;
@@ -204,14 +208,15 @@ export type Delivery = 'stream' | 'copy';
 export type Source =
   | { kind: 'stream' }
   | { kind: 'copy'; id: string; name: string; size: number }
-  | { kind: 'link'; url: string }
-  | { kind: 'youtube'; video: string };
+  | LinkSource;
 
 export type MovieState = {
   title: string;
   playing: boolean;
   position: number;
   duration: number;
+  /** a live stream: everyone's at now, more or less */
+  live?: boolean;
   /** missing from a 0.0.22 host: it streamed */
   source?: Source;
 };
@@ -220,16 +225,15 @@ export type MovieControl = {
   position?: number;
 };
 /** got: how much of a copy they have (0..1), -1 if they can't keep one */
-export type Member = { ship: string; mic: boolean; got?: number | null };
+/** from: the watcher who passes them the film, when that isn't the host */
+export type Member = { ship: string; mic: boolean; got?: number | null; from?: string };
 export type PalKino = { host: string; title: string };
 export type ChatLine = { from: string; text: string; time: number };
 export type Knock = { ship: string; id: string; sdp: string; at: number };
 export type Invite = { host: string; title: string; at: number };
 
-type Viewer = {
-  ship: string;
+type Viewer = Seat & {
   id: string;
-  pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   open: boolean;
   mic: boolean;
@@ -268,7 +272,8 @@ type Msg =
   | { t: 'chat'; from?: string; text: string; time?: number }
   | { t: 'control'; action: MovieControl['action']; position?: number }
   | { t: 'mic'; on: boolean }
-  | { t: 'bye'; why?: string };
+  | { t: 'bye'; why?: string }
+  | RelayMsg;
 
 export class KinoStore {
   ourId = '';
@@ -354,6 +359,37 @@ export class KinoStore {
     { ship: string; timer: ReturnType<typeof setTimeout> }
   >();
 
+  private relays = new RelayHost({
+    seats: () => this.viewers,
+    streaming: () => this.mode === 'hosting' && this.source?.kind === 'stream' && !!this.player?.playing,
+    enabled: () => settings.restream,
+    send: (ship, m) => {
+      const v = this.viewers.get(ship);
+      if (v) this.sendTo(v, m);
+    },
+    serve: (ship) => {
+      const v = this.viewers.get(ship);
+      if (v) this.fillFilm(v);
+    },
+    changed: () => this.publishRoster(),
+    nonce,
+  });
+  private relay = new RelayPeer({
+    ice: () => this.iceConfig(),
+    send: (m) => {
+      const dc = this.joined?.dc;
+      if (dc?.readyState === 'open') dc.send(JSON.stringify(m));
+    },
+    enabled: () => settings.restream,
+    direct: () => this.joined?.film ?? null,
+    show: (s) => runInAction(() => (this.filmStream = s)),
+    playing: () => !!this.movie?.playing && this.source?.kind === 'stream',
+    iceDone,
+    stereo: stereoOpus,
+    videoBitrate: VIDEO_BITRATE,
+    audioBitrate: FILM_AUDIO_BITRATE,
+  });
+
   constructor() {
     makeObservable(this, {
       ourId: observable,
@@ -384,6 +420,13 @@ export class KinoStore {
       publicKinos: observable,
       hearing: observable,
     });
+    reaction(
+      () => settings.restream,
+      (on) => {
+        if (this.mode === 'hosting' && !on) this.relays.gather();
+        else if (this.mode === 'watching') this.relay.hello();
+      }
+    );
     // keep checking while it matters: a Kino open, or the window up
     // to receive invitations
     setInterval(() => {
@@ -609,12 +652,14 @@ export class KinoStore {
     this.savedTitle = title.trim();
     this.save();
     this.publishRoster();
+    this.relays.start();
     this.checkLine();
     this.announce();
   }
 
   closeKino(why = 'closed') {
     if (this.mode !== 'hosting') return;
+    this.relays.stop();
     this.broadcast({ t: 'bye', why });
     this.viewers.forEach((v) => {
       this.send(v.ship, { hangup: { id: v.id } });
@@ -653,9 +698,11 @@ export class KinoStore {
     if (old) {
       this.closeViewer(old);
       this.viewers.delete(from);
+      this.relays.left(from);
     }
     this.knocks = this.knocks.filter((k) => k.ship !== from);
-    if (this.viewers.size >= MAX_VIEWERS) {
+    const room = settings.restream && sdp.includes(RELAY_MARK) ? MAX_RELAYED : MAX_VIEWERS;
+    if (this.viewers.size >= room) {
       this.send(from, { reject: { id, reason: 'full' } });
       return;
     }
@@ -734,11 +781,19 @@ export class KinoStore {
       copyId: null,
       got: null,
       fileDc: null,
+      can: false,
+      restream: false,
+      from: null,
+      since: Date.now(),
+      room: 2,
     };
     this.viewers.set(ship, v);
     pc.ondatachannel = (e) => this.hostChannel(v, e.channel);
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') this.setBitrates(v);
+      if (pc.connectionState === 'connected') {
+        v.since = Date.now();
+        this.setBitrates(v);
+      }
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed')
         this.dropViewer(ship, id);
     };
@@ -816,7 +871,10 @@ export class KinoStore {
         if (this.source?.kind !== 'copy' || msg.id !== this.source.id) return;
         const got = Number(msg.got);
         v.got = got < 0 ? -1 : Math.max(0, Math.min(1, got));
-        if (v.got === 1 || v.got === -1) v.fileDc?.close();
+        if (v.got === 1 || v.got === -1) {
+          v.fileDc?.close();
+          this.viewers.forEach((w) => this.sendCopy(w));
+        }
         this.publishRoster();
       } else if (msg.t === 'chat') {
         this.addChat(v.ship, msg.text);
@@ -825,7 +883,7 @@ export class KinoStore {
         this.publishRoster();
       } else if (msg.t === 'bye') {
         this.dropViewer(v.ship, v.id);
-      }
+      } else if (isRelayMsg(msg)) this.relays.onMessage(v.ship, msg);
     };
   }
 
@@ -834,6 +892,8 @@ export class KinoStore {
     if (!v || (id && v.id !== id)) return;
     this.viewers.delete(ship);
     this.closeViewer(v);
+    this.relays.left(ship);
+    this.viewers.forEach((w) => this.sendCopy(w));
     this.publishRoster();
   }
 
@@ -866,7 +926,12 @@ export class KinoStore {
     ];
     this.viewers.forEach((v) => {
       if (v.open)
-        roster.push({ ship: v.ship, mic: v.mic, got: copying ? v.got : null });
+        roster.push({
+          ship: v.ship,
+          mic: v.mic,
+          got: copying ? v.got : null,
+          ...(v.from && this.source?.kind === 'stream' ? { from: v.from } : {}),
+        });
     });
     this.roster = roster;
     this.broadcast({ t: 'roster', roster });
@@ -996,7 +1061,7 @@ export class KinoStore {
         runInAction(
           () =>
             (this.error =
-              "This browser can't stream a file as it plays. Choose “Give everyone a copy” instead, or host from Realm or Chrome.")
+              "This browser can't stream a file as it plays. Choose “Everyone receives the file first” instead, or host from Realm or Chrome.")
         );
         return;
       }
@@ -1018,64 +1083,70 @@ export class KinoStore {
   }
 
   /**
-   * Show a link: a video file anyone can load, or a YouTube video. Every
-   * computer loads it itself and follows the host.
+   * Show a link: a video file or stream anyone can load, or a YouTube or
+   * Vimeo video. Every computer loads it itself and follows the host.
    */
   async startLink(raw: string): Promise<boolean> {
     if (this.mode !== 'hosting') return false;
-    let url: URL;
-    try {
-      url = new URL(raw.trim());
-      if (url.protocol !== 'https:' && url.protocol !== 'http:')
-        throw new Error('not a web link');
-    } catch (e) {
-      runInAction(
-        () =>
-          (this.error =
-            "That isn't a link Kino can play. Paste a YouTube link, or a link to a video file (MP4 or WebM).")
-      );
+    const sorry = (why: string) => {
+      runInAction(() => (this.error = why));
       return false;
+    };
+    let found;
+    try {
+      found = await findVideo(raw);
+    } catch (e) {
+      return sorry((e as Error).message);
     }
-    this.stopMovie(false);
+    if (this.mode !== 'hosting') return false;
     runInAction(() => (this.error = null));
-    const yt = youTubeId(url);
-    const source: Source = yt
-      ? { kind: 'youtube', video: yt }
-      : { kind: 'link', url: url.href };
-    const p = this.playerFor(source);
-    if (yt) {
-      // YouTube's frame loads only on the stage: show it, then wait
+    let { source } = found;
+    let title = found.title ?? '';
+    const framed = source.kind !== 'link';
+    let p = this.playerFor(source);
+    if (framed) {
+      // these frames load only on the stage: show it, then wait
+      this.stopMovie(false);
       this.source = source;
-      const start = youTubeStart(url);
-      if (start) p.seek(start);
+      if (found.start) p.seek(found.start);
       p.play();
-      this.showPlayer(p, 'YouTube video');
+      this.showPlayer(p, title);
     }
     try {
-      await withTimeout(p.ready, READY_MS);
+      try {
+        await withTimeout(p.ready, READY_MS);
+      } catch (e) {
+        // a stream can hide behind any address
+        if (source.kind !== 'link' || source.hls || /\.(mp4|m4v|webm|mkv|mov)$/i.test(source.url)) throw e;
+        p.destroy();
+        source = { ...source, hls: true };
+        p = this.playerFor(source);
+        await withTimeout(p.ready, READY_MS);
+      }
     } catch (e) {
       if (this.player === p) this.stopMovie();
       else p.destroy();
-      runInAction(
-        () =>
-          (this.error = yt
-            ? "YouTube won't play that video here. Its owner may not allow it outside YouTube."
-            : "Kino can't play that link. It needs to be a video file (MP4 or WebM), or a YouTube video.")
+      return sorry(
+        source.kind === 'youtube'
+          ? "YouTube won't play that video here. Its owner may not allow it outside YouTube."
+          : source.kind === 'vimeo'
+          ? "Vimeo won't play that video here. Its owner may only allow it on some sites, or it's private."
+          : "Kino can't play that link. It needs to lead to the video itself (MP4, WebM or an .m3u8 stream), not to a page with a video on it."
       );
+    }
+    if (this.mode !== 'hosting' || (framed && this.player !== p)) {
+      if (!framed) p.destroy();
       return false;
     }
-    if (this.mode !== 'hosting' || (yt && this.player !== p)) {
-      if (!yt) p.destroy();
-      return false;
+    if ((p instanceof YouTubePlayer || p instanceof VimeoPlayer) && p.title) {
+      title = p.title.slice(0, 120);
+      runInAction(() => (this.movieTitle = title));
     }
-    if (yt && p instanceof YouTubePlayer && p.title)
-      runInAction(() => (this.movieTitle = p.title.slice(0, 120)));
-    if (!yt) {
+    if (!framed) {
+      // what was on stays on until the new one can play
+      this.stopMovie(false);
       this.source = source;
-      const name = decodeURIComponent(
-        url.pathname.split('/').pop() || url.hostname
-      );
-      this.showPlayer(p, name.replace(/\.[^.]+$/, '').slice(0, 120));
+      this.showPlayer(p, title);
       p.play();
     }
     this.sendMovieState();
@@ -1094,7 +1165,11 @@ export class KinoStore {
                 : "YouTube couldn't play this video.")
         )
       );
-    if (source.kind === 'link') return new VideoPlayer(source.url, changed);
+    if (source.kind === 'vimeo') return new VimeoPlayer(source.video, source.hash, changed);
+    if (source.kind === 'link')
+      return source.hls || /\.m3u8/i.test(source.url)
+        ? new HlsPlayer(source.url, changed)
+        : new VideoPlayer(source.url, changed);
     throw new Error('no player for that');
   }
 
@@ -1178,6 +1253,10 @@ export class KinoStore {
     const src = this.source;
     const file = this.copyFile;
     if (src?.kind !== 'copy' || !file || !v.open || v.copyId === src.id) return;
+    const going = [...this.viewers.values()].filter(
+      (w) => w.copyId === src.id && w.got !== 1 && w.got !== -1
+    ).length;
+    if (going >= MAX_COPYING) return;
     v.copyId = src.id;
     v.got = 0;
     v.fileDc?.close();
@@ -1218,7 +1297,8 @@ export class KinoStore {
   // ------------------ the film (everyone) ------------------ //
 
   private fillFilm(v: Viewer) {
-    const cap = this.capture;
+    // whoever gets it from another watcher doesn't need it from us
+    const cap = v.from ? null : this.capture;
     const video = cap?.getVideoTracks()[0] ?? null;
     const audio = cap?.getAudioTracks()[0] ?? null;
     if (video) video.contentHint = 'motion';
@@ -1249,6 +1329,7 @@ export class KinoStore {
       playing: p.playing,
       position: p.time,
       duration: p.duration,
+      ...(p.live ? { live: true } : {}),
       source: this.source,
     };
   }
@@ -1625,7 +1706,7 @@ export class KinoStore {
       return;
     }
     if (this.joined?.id !== id) return;
-    const sdp = pc.localDescription?.sdp ?? '';
+    const sdp = `${pc.localDescription?.sdp ?? ''}${RELAY_MARK}\r\n`;
     const sent = await this.send(host, {
       offer: { id, sdp, fpr: fingerprint(sdp) },
     });
@@ -1694,6 +1775,7 @@ export class KinoStore {
         this.status = null;
         this.filmStream = j.film;
       });
+      this.relay.hello();
     };
     dc.onclose = () => {
       if (this.joined?.dc === dc && this.mode === 'watching')
@@ -1729,6 +1811,7 @@ export class KinoStore {
         }
       });
       if (msg.t === 'bye') this.endWatching(`${this.host} closed the Kino.`);
+      else if (isRelayMsg(msg)) this.relay.onMessage(msg);
     };
   }
 
@@ -1743,6 +1826,7 @@ export class KinoStore {
 
   private endWatching(why: string | null) {
     const j = this.joined;
+    this.relay.stop();
     this.joined = null;
     if (this.joinTimer) clearTimeout(this.joinTimer);
     this.joinTimer = null;
@@ -1777,7 +1861,7 @@ export class KinoStore {
     if (!same) {
       this.dropLocal();
       this.source = src;
-      if (src && (src.kind === 'link' || src.kind === 'youtube'))
+      if (src && (src.kind === 'link' || src.kind === 'youtube' || src.kind === 'vimeo'))
         this.loadLocal(this.playerFor(src), m?.title ?? '');
       // a copy plays once it has arrived (receiveCopy)
     }
@@ -1798,6 +1882,8 @@ export class KinoStore {
           (this.error =
             this.source?.kind === 'youtube'
               ? "YouTube won't play this video here."
+              : this.source?.kind === 'vimeo'
+              ? "Vimeo won't play this video here."
               : `Kino can't play the host's link here.`)
       );
       return;
@@ -1817,7 +1903,8 @@ export class KinoStore {
     if (d) target = Math.min(target, d);
     // a link buffers as it goes; a copy is all here
     const slack = this.source?.kind === 'copy' ? 0.75 : 1.5;
-    if (Math.abs(p.time - target) > (m.playing ? slack : 0.15)) p.seek(target);
+    const live = m.live || p.live;
+    if (!live && !p.busy && Math.abs(p.time - target) > (m.playing ? slack : 0.15)) p.seek(target);
     if (m.playing && !p.playing) p.play();
     else if (!m.playing && p.playing) p.pause();
   }
@@ -1858,6 +1945,7 @@ export class KinoStore {
     // our copy has a name of its own: the host's id isn't ours to trust
     const local = nonce();
     let hostId = '';
+    let name = '';
     let size = 0;
     let headed = false;
     let failed = false;
@@ -1917,6 +2005,8 @@ export class KinoStore {
       }
       report(1);
       dc.close();
+      const film = CopyIPC.blob(local);
+      if (film) settings.keepFilm(name, film).catch(() => {});
       runInAction(() => (this.copy = { got: size, size }));
       this.loadLocal(
         new VideoPlayer(url, () => this.onPlayerChange()),
@@ -1939,6 +2029,7 @@ export class KinoStore {
           return false;
         }
         size = src.size;
+        name = src.name;
         if (this.localCopy && this.localCopy !== local)
           CopyIPC.dropCopy(this.localCopy).catch(() => {});
         runInAction(() => {

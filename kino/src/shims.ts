@@ -103,6 +103,8 @@ export const CopyIPC = {
     c.url = URL.createObjectURL(blob);
     return c.url;
   },
+  /** the finished film, to keep */
+  blob: (id: string) => copies.get(id)?.parts[0] ?? null,
   dropCopy: async (id: string) => {
     const c = copies.get(id);
     if (c?.url) URL.revokeObjectURL(c.url);
