@@ -48,6 +48,7 @@ import { SoundActions } from 'renderer/lib/sound';
 import { RealmIPC, TrunkIPC } from 'renderer/stores/ipc';
 import { shipStore } from 'renderer/stores/ship.store';
 
+import { answered, mayAsk, notAsked } from './asked';
 import { GaleneLine, GalenePeer, LINE_DROPPED } from './GaleneLine';
 import { LocalPeer } from './LocalPeer';
 import { PeerClass } from './Peer';
@@ -427,7 +428,8 @@ export class RoomsStore extends EventsEmitter {
   /**
    * Ask a space's group host whether the group has a party line. A
    * missed invite otherwise hides it; the answer arrives as an "open"
-   * event (or a quiet "denied" when there is none).
+   * event (or a quiet "denied" when there is none). Asked once, then not
+   * again until the host has answered (asked.ts).
    */
   discoverSpaceLine(spacePath: string) {
     if (this.status !== 'connected' || !spacePath || spacePath === '/our') {
@@ -435,8 +437,11 @@ export class RoomsStore extends EventsEmitter {
     }
     const line = lineOfSpacePath(spacePath);
     if (!line || line.host === this.ourId) return;
-    if (this.rooms.has(lineRid(line.host, line.name))) return;
-    TrunkIPC.peekRoom(line.host, line.name).catch(() => {});
+    const rid = lineRid(line.host, line.name);
+    if (this.rooms.has(rid) || !mayAsk(this.ourId, rid)) return;
+    TrunkIPC.peekRoom(line.host, line.name).catch(() =>
+      notAsked(this.ourId, rid)
+    );
   }
 
   discoverAllSpaceLines() {
@@ -544,6 +549,7 @@ export class RoomsStore extends EventsEmitter {
         onKinoLine(from, title, this.ourId);
         return;
       }
+      answered(this.ourId, from, name);
       this.upsertLine(from, name, title, '', !!event.open['sfu-base']);
     } else if ('ticket' in event) {
       this.onTicket(event.ticket);
@@ -575,6 +581,7 @@ export class RoomsStore extends EventsEmitter {
       this.onPresence(lineRid(from, name), who);
     } else if ('denied' in event) {
       console.warn('trunk denied', event.denied);
+      answered(this.ourId, event.denied.from, event.denied.name);
       const rid = lineRid(event.denied.from, event.denied.name);
       if (this.pendingTickets.has(rid)) {
         this.clearPendingTicket(rid);

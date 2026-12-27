@@ -12,6 +12,7 @@
 // (CallService), so the microphone stays on in the background.
 import { patp2bn } from '@urbit/aura';
 
+import { answered, mayAsk, notAsked } from './asked';
 import { getOur, loadMembers } from './data';
 import { type PluginListenerHandle } from '@capacitor/core';
 import { Ship, poke, scry, watch } from './ship';
@@ -244,14 +245,19 @@ export async function initRooms(groups: string[]): Promise<boolean> {
   return true;
 }
 
-/** Asks each group's host whether the group has a line (a missed invitation hides it). */
+/**
+ * Asks each group's host whether the group has a line (a missed invitation
+ * hides it): once, then not again until it has answered (asked.ts).
+ */
 export function discover(groups: string[]) {
   knownGroups = groups;
   const our = getOur();
   for (const flag of groups) {
     const l = lineOfGroup(flag);
     if (!l || l.host === our || rooms.has(lineRid(l.host, l.name))) continue;
-    act({ 'peek-room': { host: l.host, name: l.name } }).catch(() => undefined);
+    const rid = lineRid(l.host, l.name);
+    if (!mayAsk(our, rid)) continue;
+    act({ 'peek-room': { host: l.host, name: l.name } }).catch(() => notAsked(our, rid));
   }
   // who's in each, so the lists can say
   for (const r of rooms.values()) act({ 'who-is-on': { host: r.host, name: r.name } }).catch(() => undefined);
@@ -266,6 +272,7 @@ function onFact(ev: any) {
   if (ev.open) {
     const o = ev.open;
     if (o.name === KINO_LINE) return;
+    answered(getOur(), sig(o.from), o.name);
     upsert(sig(o.from), o.name, o.title ?? '', !!o['sfu-base']);
     emit();
   } else if (ev['on-line']) {
@@ -280,6 +287,7 @@ function onFact(ev: any) {
   } else if (ev.ticket) {
     onTicket(ev.ticket);
   } else if (ev.denied) {
+    answered(getOur(), sig(ev.denied.from), ev.denied.name);
     const rid = lineRid(sig(ev.denied.from), ev.denied.name);
     if (state.current === rid && state.phase === 'joining')
       end(`The host refused: ${ev.denied.why ?? 'no reason'}.`);
