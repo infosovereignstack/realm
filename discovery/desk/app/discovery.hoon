@@ -122,6 +122,10 @@
   ::
   =.  pacing    |
   =.  batching  |
+  ::  the new version may be told more about friends' friends: ask again when
+  ::  the page is next open
+  ::
+  =.  asked     (~(gas by *(map wire @da)) (skip ~(tap by asked) |=([=wire @da] ?=([%friends *] wire))))
   =^  cards  state  abet:batch:run:watch-pals:(emit:cor connect)
   [cards this]
 ++  on-poke
@@ -442,8 +446,8 @@
   =/  h  (~(gut by hosts) p *host)
   %-  trim-friend:lib
   :*  p
-      %+  murn  ~(tap in (fall groups.h ~))
-      |=(=flag =/(g (~(get by groups) flag) ?:(?=([~ * * * * * * %public] g) g ~)))
+      %-  open-first:lib
+      (murn ~(tap in (fall groups.h ~)) |=(=flag (~(get by groups) flag)))
       (murn ~(tap in (fall apps.h ~)) |=(=place (~(get by apps) place)))
       (skip (~(gut by theirs) p ~) |=(=post limited.post))
   ==

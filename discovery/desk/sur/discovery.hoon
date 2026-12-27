@@ -69,7 +69,7 @@
   ==
 ::  ~: hasn't answered yet
 +$  host   [groups=(unit (set flag)) apps=(unit (set place))]
-::  a friend of a friend, as that friend knows them: only what's public
+::  a friend of a friend, as that friend knows them: only what anyone may know
 ::
 +$  friend  [who=@p groups=(list group) apps=(list app) posts=(list post)]
 ::  a question for another ship, asked once and left once it's answered

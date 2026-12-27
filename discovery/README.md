@@ -31,8 +31,9 @@ The first four work with pals who don't have Discovery.
 - +1s and comments go to the ship whose post it is, which sends them on in
   batches of five seconds.
 - Friends + 1 never contacts a friend's friend. A pal who has it on too passes
-  on the public things it already knows about its friends (at most 100 of them,
-  ten groups, apps and posts each). Only pals known to have Discovery are asked.
+  on what it already knows about its friends (at most 100 of them, ten groups,
+  apps and posts each): public and private groups, never secret ones, and only
+  posts shared with everyone. Only pals known to have Discovery are asked.
 - No timer runs when there is nothing to send.
 
 ## Circles

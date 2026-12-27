@@ -69,9 +69,17 @@
     says   (turn (scag 200 says.p) |=(s=say s(text (cut 2.000 text.s))))
   ==
 ::
-::  what we pass on about a friend: public things, and no tile that is long
+::  what we pass on about a friend: what anyone who asks it may know (never
+::  secret groups), and no tile that is long
 ::
 ++  most  [ships=100 things=10]
+::  the ones anyone can join first, as there's room for only a few
+::
+++  open-first
+  |=  groups=(list group)
+  ^-  (list group)
+  =/  open  |=(g=group =(%public privacy.g))
+  (weld (skim groups open) (skip groups open))
 ++  lite
   |=  a=app
   ^-  app
@@ -85,7 +93,7 @@
     ::
       %+  murn  (scag things:most groups.f)
       |=  g=group
-      ?.  &(=(who.f ship.flag.g) =(%public privacy.g))  ~
+      ?.  &(=(who.f ship.flag.g) !=(%secret privacy.g))  ~
       %-  some
       %_  g
         title  (cut 200 title.g)
