@@ -19,6 +19,7 @@ import { uploadFile } from './uploads';
 import { embedKind, youtubeOf } from './embeds';
 import { Thread } from './Thread';
 import { linkPrefs } from './prefs';
+import { PhotoViewer } from './PhotoViewer';
 import { onBack as onBackKey } from './back';
 
 /**
@@ -165,7 +166,9 @@ export function Board({
           )}
         </header>
         <div className="reader">
-          {!gallery && open.image && <img className="reader-cover" src={open.image} alt="" />}
+          {!gallery && open.image && (
+            <img className="reader-cover" src={open.image} alt="" onClick={() => setViewer(open.image!)} />
+          )}
           {!gallery && <h1 className="reader-title">{open.title || 'Untitled'}</h1>}
           <div className="reader-by">
             <Avatar ship={open.author} contact={contacts[open.author]} size={24} radius={5} />
@@ -197,11 +200,7 @@ export function Board({
               : 'Comment'}
           </button>
         </div>
-        {viewer && (
-          <div className="viewer" onClick={() => setViewer(null)}>
-            <img src={viewer} alt="" />
-          </div>
-        )}
+        {viewer && <PhotoViewer src={viewer} onClose={() => setViewer(null)} />}
       </div>
     );
   }

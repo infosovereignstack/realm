@@ -15,6 +15,7 @@ import {
   draftFragments,
 } from './data';
 import { type SharedItems, Ship } from './ship';
+import { PhotoViewer } from './PhotoViewer';
 import { onBack as onBackKey } from './back';
 import { Thread } from './Thread';
 import { RefCards } from './RefCards';
@@ -222,7 +223,6 @@ export function Chat({
     () => (confirmDelete ? onBackKey(() => setConfirmDelete(null)) : undefined),
     [confirmDelete]
   );
-  useEffect(() => (viewer ? onBackKey(() => setViewer(null)) : undefined), [viewer]);
 
   const jump = () => {
     const el = listRef.current;
@@ -947,11 +947,7 @@ export function Chat({
         </div>
       )}
 
-      {viewer && (
-        <div className="viewer" onClick={() => setViewer(null)}>
-          <img src={viewer} alt="" />
-        </div>
-      )}
+      {viewer && <PhotoViewer src={viewer} onClose={() => setViewer(null)} />}
 
       {threadOf && byId.get(threadOf) && (
         <Thread

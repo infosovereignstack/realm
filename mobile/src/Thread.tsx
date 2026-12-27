@@ -20,6 +20,7 @@ import {
 } from './components';
 import { RefCards } from './RefCards';
 import { Mentions, pickMention } from './Mentions';
+import { PhotoViewer } from './PhotoViewer';
 import { onBack as onBackKey } from './back';
 
 /**
@@ -54,7 +55,6 @@ export function Thread({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const replies = parent.thread ?? [];
   useEffect(() => (menu ? onBackKey(() => setMenu(null)) : undefined), [menu]);
-  useEffect(() => (viewer ? onBackKey(() => setViewer(null)) : undefined), [viewer]);
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -232,11 +232,7 @@ export function Thread({
           </div>
         </div>
       )}
-      {viewer && (
-        <div className="viewer" onClick={() => setViewer(null)}>
-          <img src={viewer} alt="" />
-        </div>
-      )}
+      {viewer && <PhotoViewer src={viewer} onClose={() => setViewer(null)} />}
     </div>
   );
 }
