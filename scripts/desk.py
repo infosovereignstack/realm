@@ -149,13 +149,20 @@ HEAD = "=/  m  (strand ,vase)\n;<  our=@p  bind:m  get-our\n;<  now=@da  bind:m 
 def poke(mark, value):
     return f";<  ~  bind:m  (poke [our %hood] %{mark} !>({value}))\n"
 
+def guard(desk):
+    # a new desk is a copy of %base until your files are committed, its list
+    # of agents included. Installed like that it takes over %hood and the
+    # rest, and the ship loses them when the list is put right.
+    return (f";<  bill=*  bind:m  (scry * /cx/{desk}/desk/bill)\n"
+            "?<  (lien ;;((list @tas) bill) |=(a=@tas =(a %hood)))\n")
+
 def steps(cmd, desk):
     if cmd == "commit":
         return poke("kiln-commit", f"[%{desk} |]")
     if cmd == "install":
-        return poke("kiln-install", f"[%{desk} our %{desk}]")
+        return guard(desk) + poke("kiln-install", f"[%{desk} our %{desk}]")
     if cmd == "public":
-        return poke("kiln-permission", f"[%{desk} / &]")
+        return guard(desk) + poke("kiln-permission", f"[%{desk} / &]")
     if cmd == "new":
         # |merge <desk> our %base: a new desk that starts as a copy of %base.
         # Mount it, replace its files with yours and commit; the commit
