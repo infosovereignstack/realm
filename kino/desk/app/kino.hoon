@@ -120,6 +120,10 @@
       ?:  (lth now.bowl (add fetched ~s3))  [~[(show rooms)] this]
       =/  look=card  [%pass /look %agent [discovery:lib %kino] %watch /rooms]
       ?~  asked  [~[look] this(asked `now.bowl)]
+      ::  still waiting to reach it: another would only wait beside it
+      ::
+      =/  out  (~(get by wex.bowl) [/look discovery:lib %kino])
+      ?:  ?=([~ %| *] out)  `this
       ?:  (lth now.bowl (add u.asked ~m1))  `this
       :_  this(asked `now.bowl)
       ~[[%pass /look %agent [discovery:lib %kino] %leave ~] look]
